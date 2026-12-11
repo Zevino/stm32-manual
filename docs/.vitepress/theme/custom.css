@@ -1,0 +1,79 @@
+/**
+ * STM32 学习手册自定义主题
+ * 深蓝色 STM32 风格 + 代码、表格、容器的视觉优化
+ */
+
+:root {
+  /* 品牌色：STM32 蓝 */
+  --vp-c-brand-1: #0071e3;
+  --vp-c-brand-2: #0a84ff;
+  --vp-c-brand-3: #0060c0;
+  --vp-c-brand-soft: rgba(0, 113, 227, 0.14);
+
+  /* 圆角 */
+  --vp-radius: 10px;
+  --vp-radius-sm: 8px;
+}
+
+/* 品牌按钮 */
+.dark .home .name,
+.dark .home .text {
+  background-image: linear-gradient(120deg, #0a84ff 0%, #00c2ff 50%, #2de2a6 100%);
+}
+
+/* 表格美化 */
+.vp-doc table {
+  border-radius: var(--vp-radius-sm);
+  overflow: hidden;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.vp-doc th {
+  background: var(--vp-c-brand-soft);
+  font-weight: 600;
+}
+
+/* 代码块圆角与边框 */
+.vp-doc div[class*='language-'] {
+  border-radius: var(--vp-radius);
+  border: 1px solid var(--vp-c-divider-light);
+}
+
+/* 容器微调 */
+.vp-doc .custom-block {
+  border-radius: var(--vp-radius-sm);
+}
+
+/* 提示容器图标与左边框颜色 */
+.vp-doc .tip {
+  border-color: var(--vp-c-brand-1);
+}
+.vp-doc .warning {
+  border-color: #f0ad4e;
+}
+.vp-doc .danger {
+  border-color: #dc3545;
+}
+
+/* 自定义详情框（思考题答案）*/
+details {
+  border: 1px dashed var(--vp-c-divider);
+  border-radius: var(--vp-radius-sm);
+  padding: 0.5em 1em;
+  margin: 1em 0;
+  background: var(--vp-c-bg-alt);
+}
+details summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--vp-c-brand-1);
+}
+
+/* Mermaid 图表居中 */
+.mermaid {
+  text-align: center;
+}
+
+/* 页脚 */
+.VPFooter {
+  border-top: 1px solid var(--vp-c-divider-light);
+}
