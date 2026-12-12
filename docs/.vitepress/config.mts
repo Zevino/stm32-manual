@@ -30,6 +30,16 @@ export default defineConfig({
             { text: '第一个工程：点亮 LED', link: '/guide/hello-world' },
             { text: '下载、调试与烧录', link: '/guide/debugging' }
           ]
+        },
+        {
+          text: '基础能力（强烈建议）',
+          collapsed: false,
+          items: [
+            { text: '最小系统硬件设计', link: '/guide/hardware-minimum' },
+            { text: '如何阅读 ST 官方文档', link: '/guide/reading-docs' },
+            { text: '内部 Flash 与 Option Bytes', link: '/guide/flash-option-bytes' },
+            { text: '代码组织与工程化', link: '/guide/code-organization' }
+          ]
         }
       ],
       '/core/': [
@@ -108,6 +118,9 @@ export default defineConfig({
             { text: 'FreeRTOS 移植与任务设计', link: '/practice/freertos' },
             { text: 'IAP / Bootloader 设计', link: '/practice/bootloader' },
             { text: '低功耗产品实战', link: '/practice/low-power' },
+            { text: 'SD 卡与 FatFS 文件系统', link: '/practice/sdcard-fatfs' },
+            { text: '电机控制实战（PWM+死区+编码器）', link: '/practice/motor-control' },
+            { text: 'CMSIS-DSP 与信号处理', link: '/practice/dsp' },
             { text: '调试技巧与常见坑', link: '/practice/debug-skills' },
             { text: '常见问题 FAQ', link: '/practice/faq' }
           ]

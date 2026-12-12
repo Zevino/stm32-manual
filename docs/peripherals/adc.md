@@ -234,7 +234,137 @@ float vdd = 3.3f * 4095.0f / (float)vrefint_raw;  /* 比例换算 */
 
 ---
 
-## 七、调试与排错
+## 七、F407 的 ADC：差异与校准
+
+F4 的 ADC 比 F1 强不少，移植时这几处必须处理：
+
+| 项目 | F103 | F407 | H743 |
+|------|------|------|------|
+| 分辨率 | 12 位 | 12 位 | **可达 16 位** |
+| ADC 时钟上限 | 14 MHz | **72 MHz** | 80 MHz（随时钟域） |
+| 采样时间选项 | 1.5 / 7.5 / 13.5 / 28.5 / 41.5 / 55.5 / 71.5 / 239.5 | 3 / 15 / 28 / 56 / 84 / 112 / 144 / 480 | 1~1023（范围更大） |
+| 独立 ADC 数 | 1（双注入可用） | **3** | 3 |
+| 注入模式 | 有（JSQR） | 有（JSQR，已弱化） | **取消注入模式**，改用规则序列 + 外部触发 |
+| 硬件校准 | 无 | **有（ADC_CALIB）** | 有（多步线性校准） |
+| DMA 方式 | 通道（固定映射） | **流 + 通道** | AXI DMA + Master DMA，需考虑 Cache |
+
+### 7.1 F4 的硬件校准（不可省略）
+
+F4 的 ADC 出厂存在偏移，**上电后必须校准**，否则读数系统性偏差：
+
+```c
+/* F407：每个 ADC 单独校准（ADC时钟已使能、ADC已上电、等待若干周期后执行）*/
+HAL_ADCEx_Calibration_Start(&hadc1);          /* 单端校准 */
+/* 寄存器版 */
+ADC1->CR   |= ADC_CR_ADEN;                    /* 使能 */
+while (!(ADC1->LSR & ADC_LSR_READY)) { }      /* 等待就绪 */
+ADC1->CR   |= ADC_CR_ADCAL;                   /* 启动校准 */
+while (ADC1->CR & ADC_CR_ADCAL) { }           /* 等校准完成 */
+```
+
+::: warning 忘记校准的典型症状
+读数总是比实际高/低固定几十 LSB，换通道偏移还不一样。很多人以为是"信号源问题"，其实是没校准。F4 校准需要 ADC 时钟运行且耗时约 20~40 µs（12 位）。
+:::
+
+### 7.2 三 ADC 并行（同步模式）
+
+F4 可让 ADC1/2/3 **同时**转换同一时刻的三个信号，用于三相电流采样：
+
+```c
+/* ADC1 触发，ADC2/3 跟随；三个结果分别进各自 DMA 缓冲区 */
+hadc1.Init.Mode = ADC_MODE_ADC;               /* 主 ADC */
+hadc1.Init.MultiChannelSampling = ADC_SCAN_ONCE_CPL_HIGH;  /* 与 ADC2 组合 */
+HAL_ADCEx_MultiModeConfigChannel(&hadc1, &mm);
+/* 读 ADC1->DR 时，DR[31:20]=ADC1，DR[19:8]=ADC2 */
+```
+
+---
+
+## 八、H743 的 16 位 ADC 与过采样
+
+H7 的 ADC 支持最高 16 位分辨率，但**不是简单地"16 位一次搞定"**，而是靠**硬件过采样**把 12 位物理精度提升到 16 位有效。
+
+### 8.1 过采样原理
+
+硬件连续采样 N 次并累加，然后自动移位输出，等效于把噪声平均、分辨率提升：
+
+```
+过采样倍数 OS = 2^n   （n = 0..10）
+每次多 1 位分辨率，噪声约需降低 √2 倍以上才真正有效
+
+12 位 + OS=16（4 次移位）→ 16 位输出
+```
+
+::: tip 过采样不是免费精度
+物理 ADC 的 INL/DNL、噪声、参考电压误差不会因为过采样消失。过采样主要抑制**随机噪声**，能提升有效位数（ENOB）接近但不超过物理极限。想拿到真正 16 位精度，还要：低噪声基准、干净的模拟布局、低速信号源。
+:::
+
+### 8.2 配置要点（H7 与 F1/F4 的最大结构差异）
+
+```c
+/* H743：ADC 在 APB1（PERAM 时钟域），先确认 ADC 时钟源（RCC_CDCCIPR / RCC_D2CCIP2R）*/
+hadc1.Init.Resolution     = ADC_RESOLUTION_16B;
+hadc1.Init.OversamplingMode = ENABLE;
+hadc1.Init.Oversampling.Ratio        = ADC_OVERSAMPLING_RATIO_16;  /* 16 倍 */
+hadc1.Init.Oversampling.RightBitShift = ADC_RIGHTBITSHIFT_4;       /* 右移 4 位 */
+hadc1.Init.Oversampling.Timeout      = ADC_TIMEOUT_256_ADC_CLOCK;
+hadc1.Init.Oversampling.NumberOfConversion = ADC_OVERSAMPLING_CONV_NONE; /* 连续 */
+hadc1.Init.ContinuousConvMode = ENABLE;
+hadc1.Init.LowPowerAutoWait   = DISABLE;
+```
+
+寄存器版对应位置：`ADC_CTER`（过采样比率）、`ADC_CIER`/`ADC_CFGR1` 的 `OVRS`、`DEC`（输出格式）等位——**H7 的 ADC 寄存器布局与 F1/F4 完全不同**，务必按 RM0439 对照。
+
+::: warning 注入模式在 H7 消失了
+F1/F4 的"注入通道（JSQR）"在 H7 上**不存在**。原来用注入做"PWM 中心点精确采样"的做法，在 H7 上改为：**规则序列 + 外部触发（TIM TRGO）+ 单次转换**，或用 DFSDM。迁移时必须重设计采样触发方案（见 [代码迁移](/compare/migration)）。
+:::
+
+### 8.3 H7 的 ADC + DMA 与 Cache 一致性
+
+H7 的 DMA 缓冲区若在 cacheable 区域，会出现"读到旧数据"：
+
+```c
+/* 方案一：缓冲区放 non-cacheable 区（MPU 配置）*/
+__attribute__((section(".noncacheable_buffered"))) uint16_t adc_buf[256];
+
+/* 方案二：接收前手动失效对应 cache line（地址要按 32 字节对齐）*/
+SCB_InvalidateDCache_by_Addr((uint32_t*)adc_buf, sizeof(adc_buf));
+```
+
+详见 [Cache、MPU 与内存保护](/core/cache-mpu)。
+
+---
+
+## 九、提高采样精度的实用清单
+
+```
+□ ADC 时钟不超过该系列上限（F103 14MHz / F407 72MHz）
+□ F4/H7 上电后执行硬件校准
+□ 采样时间按信号源阻抗选（阻抗高 → 采样时间长）
+□ VDDA 干净：单独滤波、远离数字回流路径
+□ 模拟地与数字地单点连接，ADC 地引脚就近打孔到地平面
+□ 采样引脚走线短，下方铺地，避免跨越数字高速线
+□ 需要高精度：过采样 + 软件平均（H7 硬件过采样 / F1 多次采样求平均）
+□ 多通道扫描时注意"第一个通道偏慢"（采样保持未建立），可丢弃首个样本
+□ 外部信号加 RC 低通（截止频率 ≥ 2~5 倍信号带宽）
+□ 用 VREFINT 反推实际 VDD，用实测 VDD 而不是 3.3 常数换算
+```
+
+最后一项很实用：
+
+```c
+/* 用出厂 VREFINT（典型 1.2V，见数据手册范围 1.14~1.31V）校准换算 */
+float vdd_actual = (VREFINT_CAL_mV * 4096.0f) / vrefint_raw;   /* 实测 VDD */
+float vin = raw * vdd_actual / 4096.0f;                        /* 用实测 VDD 换算 */
+```
+
+::: tip 为什么这条能救精度
+如果实际 VDD 是 3.24V 而你按 3.30V 换算，所有读数系统性偏高 **1.8%**。用 VREFINT 在线校准可以直接消掉这个误差。
+:::
+
+---
+
+## 十、调试与排错
 
 | 现象 | 可能原因 | 排查方法 |
 |------|---------|---------|

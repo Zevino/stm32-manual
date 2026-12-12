@@ -53,19 +53,25 @@ F1 的 GPIO 复用配置在 `AFIO` 外设中完成；F4 及以后改为每个引
 ```mermaid
 graph TD
     A[选型与环境<br/>guide/] --> B[点灯与调试<br/>guide/hello-world]
-    B --> C[内核基础<br/>core/architecture ~ cmsis]
+    B --> H0[硬件最小系统<br/>guide/hardware-minimum]
+    H0 --> C[内核基础<br/>core/architecture ~ cmsis]
     C --> D[时钟与中断<br/>core/clocks + interrupts]
     D --> E[GPIO/定时器/串口<br/>peripherals/ 基础四件套]
     E --> F[通信总线<br/>I2C / SPI / CAN / USB]
     F --> G[系列对比与迁移<br/>compare/]
-    G --> H[实战项目<br/>FreeRTOS / IAP / 低功耗]
+    G --> I[工程能力<br/>Flash/文档/代码组织]
+    I --> J[实战项目<br/>FreeRTOS / IAP / 低功耗]
 ```
 
-**零基础建议顺序**：`guide/` 全部 → `core/architecture` → `core/clocks` → `core/interrupts` → `peripherals/gpio` → `peripherals/timer` → `peripherals/uart` → 其余按需查阅。
+**零基础建议顺序**：`guide/` 全部 → [最小系统硬件设计](/guide/hardware-minimum) → `core/architecture` → `core/clocks` → `core/interrupts` → `peripherals/gpio` → `peripherals/timer` → `peripherals/uart` → 其余按需查阅。
 
-**有 51/ESP32 基础**：可直接看 `guide/family` 和 `core/clocks`，然后把 GPIO / 定时器 / 串口当作"差异速览"快速过一遍。
+**有 51/ESP32 基础**：可直接看 `guide/family`、[如何阅读 ST 官方文档](/guide/reading-docs) 和 `core/clocks`，然后把 GPIO / 定时器 / 串口当作"差异速览"快速过一遍。
 
-**准备面试或做项目**：`core/` 全部 + `compare/` + `practice/debug-skills`。
+**准备面试或做项目**：`core/` 全部 + `compare/` + [代码组织与工程化](/guide/code-organization) + `practice/debug-skills`。
+
+::: tip 为什么把硬件章节放在这么靠前
+新手项目失败最常见的原因不是代码写错，而是 BOOT0 悬空、去耦不足、晶振不起振、5V 误接。先读 [最小系统硬件设计](/guide/hardware-minimum) 能省掉大量无效调试。
+:::
 
 ## 代码约定
 

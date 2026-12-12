@@ -98,58 +98,167 @@ CAN1->FMR &= ~CAN_FMR_FINIT;
 
 ---
 
-## 四、寄存器版发送/接收
+## 四、代码实战
 
-### 4.1 发送（TME 邮箱）
+::: code-group
 
-```c
-void CAN_Send(uint32_t id, uint8_t *data, uint8_t len)
+```c [寄存器版 · F103]
+#include "stm32f103xb.h"
+
+void CAN1_Init_500k(void)
 {
-    /* 找空邮箱（TME=发送邮箱空）*/
-    while (!(CAN1->TSR & CAN_TSR_TME0)) { }   /* 等 TME0 */
-    CAN1->sTxMailBox[0].TIR = id << 21;       /* 标准 ID */
-    CAN1->sTxMailBox[0].TDLR = data[0] | (data[1]<<8) | (data[2]<<16) | (data[3]<<24);
-    CAN1->sTxMailBox[0].TDHR = data[4] | (data[5]<<8) | (data[6]<<16) | (data[7]<<24);
-    CAN1->sTxMailBox[0].TDTR = len & 0x0F;    /* 数据长度 */
-    CAN1->sTxMailBox[0].TIR |= CAN_TI0R_TXRQ; /* 请求发送 */
+    /* 1. 时钟：CAN1 在 APB1(36MHz)；PB8=RX, PB9=TX 需 APB2 的 GPIO */
+    RCC->APB1ENR |= RCC_APB1ENR_CAN1EN;
+    RCC->APB2ENR |= RCC_APB2ENR_IOPBEN;
+
+    /* PB8 = CAN_RX 输入上拉, PB9 = CAN_TX 复用推挽 */
+    GPIOB->CRH &= ~(0xFFU << 0);
+    GPIOB->CRH |=  (0x8U << 0)     /* PB8: CNF=10(上拉) MODE=00 */
+                |  (0xBU << 4);     /* PB9: CNF=10(复用推挽) MODE=11(50MHz) */
+
+    /* 2. 软复位 */
+    CAN1->MCR |= CAN_MCR_RESET;
+
+    /* 3. 位时序：目标 500 kbit/s
+       fCAN = 36MHz（CAN1 挂 APB1）
+       BRP=6 → TQ 基准 = 36/6 = 6MHz
+       位时间 = 1(SS) + TS1(8) + TS2(3) = 12 TQ → 6MHz/12 = 500 kbit/s ✓
+       采样点 = (1+8)/12 = 75%
+       寄存器存 tq-1：BRP 存 5、TS1 存 7、TS2 存 2、SJW 存 0(=1tq) */
+    CAN1->BTR = 5U | (7U << 16) | (2U << 20);
+
+    /* 4. 验收过滤器：组0 掩码=全0 → 接收所有帧 */
+    CAN1->FMR |= CAN_FMR_FINIT;
+    CAN1->FM1R &= ~1U;               /* 掩码模式 */
+    CAN1->FS1R |=  1U;               /* 单个 32 位 */
+    CAN1->sFilterRegister[0].FR1 = 0;
+    CAN1->sFilterRegister[0].FR2 = 0;
+    CAN1->FFA1R &= ~1U;              /* 关联 FIFO0 */
+    CAN1->FA1R  |=  1U;              /* 激活 */
+    CAN1->FMR &= ~CAN_FMR_FINIT;
+
+    /* 5. 使能接收中断（可选）*/
+    CAN1->IER |= CAN_IER_FMPIE0;
+    NVIC_EnableIRQ(USB_LP_CAN1_RX0_IRQn);
+
+    /* 6. 退出睡眠 */
+    CAN1->MCR &= ~CAN_MCR_SLEEP;
 }
-```
 
-### 4.2 接收（FIFO）
-
-```c
-void CAN_Receive(uint32_t *id, uint8_t *data)
+/* 发送：找一个空邮箱 */
+int CAN_Send(uint32_t id, const uint8_t *data, uint8_t len)
 {
-    if (CAN1->RF0R & CAN_RF0R_FMP0) {         /* FIFO0 非空 */
-        uint32_t rir = CAN1->sFIFOMailBox[0].RIR;
-        *id = rir >> 21;
-        uint32_t rdlr = CAN1->sFIFOMailBox[0].RDLR;
-        uint32_t rdhr = CAN1->sFIFOMailBox[0].RDHR;
-        data[0] = rdlr; data[1]=rdlr>>8; data[2]=rdlr>>16; data[3]=rdlr>>24;
-        data[4] = rdhr; data[5]=rdhr>>8; data[6]=rdhr>>16; data[7]=rdhr>>24;
-        CAN1->RF0R |= CAN_RF0R_RFOM0;         /* 释放 FIFO */
+    volatile CAN_TxMailBox_TypeDef *mb;
+    if      (CAN1->TSR & CAN_TSR_TME0) mb = &CAN1->sTxMailBox[0];
+    else if (CAN1->TSR & CAN_TSR_TME1) mb = &CAN1->sTxMailBox[1];
+    else if (CAN1->TSR & CAN_TSR_TME2) mb = &CAN1->sTxMailBox[2];
+    else return -1;                              /* 无空邮箱 */
+
+    mb->TDTR = len & 0x0FU;
+    mb->TDLR = data[0] | (data[1]<<8) | (data[2]<<16) | (data[3]<<24);
+    mb->TDHR = data[4] | (data[5]<<8) | (data[6]<<16) | (data[7]<<24);
+    mb->TIR  = (id << 21) | CAN_TI0R_TXRQ;      /* 标准 ID + 请求发送 */
+    return 0;
+}
+
+/* 接收：轮询 FIFO0 */
+int CAN_Receive(uint32_t *id, uint8_t *data)
+{
+    if (!(CAN1->RF0R & CAN_RF0R_FMP0)) return -1;   /* FIFO0 空 */
+
+    *id  = CAN1->sFIFOMailBox[0].RIR >> 21;
+    uint32_t l = CAN1->sFIFOMailBox[0].RDLR;
+    uint32_t h = CAN1->sFIFOMailBox[0].RDHR;
+    data[0]=l; data[1]=l>>8; data[2]=l>>16; data[3]=l>>24;
+    data[4]=h; data[5]=h>>8; data[6]=h>>16; data[7]=h>>24;
+
+    CAN1->RF0R |= CAN_RF0R_RFOM0;                  /* 释放 FIFO（必须！否则不再收新帧）*/
+    return 0;
+}
+
+void USB_LP_CAN1_RX0_IRQHandler(void)
+{
+    if (CAN1->RIER & CAN_IER_FMPIE0) {
+        uint32_t id; uint8_t d[8];
+        if (CAN_Receive(&id, d) == 0) { /* 处理一帧 */ }
     }
 }
 ```
 
-### 4.3 HAL 版
+```c [HAL 版 · F103]
+CAN_HandleTypeDef hcan1;
 
-```c
-/* 配置：CAN_TxHeaderTypeDef / CAN_RxHeaderTypeDef */
-CAN_TxHeaderTypeDef tx;
-tx.IDE = CAN_ID_STD;
-tx.StdId = 0x123;
-tx.DLC = 8;
-uint32_t mailbox;
-HAL_CAN_AddTxMessage(&hcan, &tx, data, &mailbox);   /* 发送 */
+void CAN1_Init_500k(void)
+{
+    hcan1.Instance = CAN1;
+    hcan1.Init.Prescaler        = 6;      /* 36MHz/6 = 6MHz */
+    hcan1.Init.Mode             = CAN_MODE_NORMAL;
+    hcan1.Init.SyncJumpWidth    = CAN_SJW_1tq;
+    hcan1.Init.TimeSeg1         = CAN_BS1_8tq;
+    hcan1.Init.TimeSeg2         = CAN_BS2_3tq;   /* 1+8+3=12 TQ → 500kbit/s */
+    hcan1.Init.TimeTriggeredMode = DISABLE;
+    hcan1.Init.AutoBusOff       = ENABLE; /* bus-off 自动恢复 */
+    hcan1.Init.AutoWakeUp       = DISABLE;
+    hcan1.Init.AutoRetransmission = ENABLE;
+    hcan1.Init.ReceiveFifoLocked  = DISABLE;
+    hcan1.Init.TransmitFifoPriority = DISABLE;
+    HAL_CAN_Init(&hcan1);
 
-CAN_RxHeaderTypeDef rx;
-uint8_t rxd[8];
-if (HAL_CAN_GetRxMessage(&hcan, CAN_RX_FIFO0, &rx, rxd) == HAL_OK) {
-    /* 收到一帧，rx.StdId 是 ID，rxd 是数据 */
+    /* 过滤器：全收 */
+    CAN_FilterTypeDef f = {0};
+    f.FilterBank = 0;
+    f.FilterMode = CAN_FILTERMODE_IDMASK;
+    f.FilterScale = CAN_FILTERSCALE_32BIT;
+    f.FilterIdHigh = 0; f.FilterIdLow = 0;
+    f.FilterMaskIdHigh = 0; f.FilterMaskIdLow = 0;
+    f.FilterFIFOAssignment = CAN_RX_FIFO0;
+    f.FilterActivation = ENABLE;
+    HAL_CAN_ConfigFilter(&hcan1, &f);
+
+    HAL_CAN_Start(&hcan1);
+    HAL_CAN_ActivateNotification(&hcan1, CAN_IT_RX_FIFO0_MSG_PENDING);
 }
-/* 需先 HAL_CAN_Start + 使能过滤器 + 接收中断（可选）*/
+
+int CAN_Send(uint32_t id, const uint8_t *data, uint8_t len)
+{
+    CAN_TxHeaderTypeDef tx = {0};
+    tx.IDE  = CAN_ID_STD;
+    tx.StdId = id;
+    tx.DLC  = len;
+    uint32_t mailbox;
+    return (HAL_CAN_AddTxMessage(&hcan1, &tx, data, &mailbox) == HAL_OK) ? 0 : -1;
+}
+
+/* 接收：回调里取帧 */
+void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
+{
+    CAN_RxHeaderTypeDef rx;
+    uint8_t data[8];
+    if (HAL_CAN_GetRxMessage(hcan, CAN_RX_FIFO0, &rx, data) == HAL_OK) {
+        /* rx.StdId 是 ID，data 是数据 */
+    }
+}
 ```
+
+:::
+
+::: warning 寄存器版的 BTR 位域容易写错
+BTR 布局：`BRP[9:0]` = 预分频值-1；`TSJW[21:20]`；`TS2[22]`（BS2 的第 4 位）；`TS1[19:16]`；`TS2[23:20]`。手算时建议：先用 CubeMX 填出目标波特率，读它生成的 BTR 值，再回 RM0008 对照每一位——比纯手算可靠。
+:::
+
+### 4.4 HAL 调用 → 寄存器操作对照
+
+| HAL 调用 | 背后的寄存器操作 |
+|----------|-----------------|
+| `Init.Prescaler = 6` | `BTR.BRP = 5` |
+| `TimeSeg1 = CAN_BS1_8tq` | `BTR.TS1 = 7`（值 = tq-1） |
+| `TimeSeg2 = CAN_BS2_3tq` | `BTR.TS2 = 2`（值 = tq-1） |
+| `AutoBusOff = ENABLE` | `MCR.ABOEN = 1` |
+| `HAL_CAN_ConfigFilter` | `FMR.FINIT` → `FM1R/FS1R/FR1/FR2/FA1R` → 清 FINIT |
+| `HAL_CAN_Start` | `MCR` 清 SLEEP，等 MSLSF |
+| `AddTxMessage` | 写空邮箱 `TDTR/TDLR/TDHR/TIR.TXRQ` |
+| `GetRxMessage` | 读 `sFIFOMailBox` + 置 `RF0R.RFOM` |
+
 
 ---
 

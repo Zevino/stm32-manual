@@ -55,6 +55,85 @@ void HardFault_Handler(void)
 }
 ```
 
+栈内布局（入栈顺序）与索引：
+
+```
+偏移  内容        fault_stack 索引
+0     R0          [0]
+4     R1          [1]
+8     R2          [2]
+12    R3          [3]
+16    R12         [4]
+20    LR          [5]
+24    PC ★        [6]   ← 出错指令地址
+28    xPSR        [7]
+```
+
+### 1.4 一个可复现的完整示例
+
+用来练定位流程。故意制造数组越界写坏函数指针：
+
+```c
+/* demo_fault.c —— 故意出错的例子，用来练习 HardFault 定位 */
+static uint32_t buf[4];
+static volatile uint32_t g_idx = 4;      /* 越界索引 */
+
+void sensor_read(void)
+{
+    buf[g_idx] = 0x12345678;             /* ❌ 写 buf[4]，越界，可能踩坏相邻数据 */
+}
+
+void HardFault_Handler(void)
+{
+    uint32_t *sp;
+    __asm volatile("tst lr, #4 \n  ite eq \n  mrseq %0, msp \n  mrsne %0, psp"
+                   : "=r"(sp));
+    fault_pc = sp[6];                    /* 取回出错 PC */
+    __BKPT(0);                           /* 停在这里，观察 fault_pc */
+}
+```
+
+**定位演练过程**：
+
+1. 暂停后看 `fault_pc`，假设读到 `0x080001D8`；
+2. 在 `.map` 里搜索不超过 `0x080001D8` 的最大符号，假设找到 `0x080001AC sensor_read`；
+3. 结论：出错在 `sensor_read` 内偏移 `0x2C`；
+4. 用 addr2line 直接确认行号：
+
+```bash
+arm-none-eabi-addr2line -e firmware.elf -f -C -i 0x080001D8
+# 输出：sensor_read()  /path/demo_fault.c:8
+```
+
+::: tip 为什么越界不一定立刻 HardFault
+越界写可能只是悄悄改坏数据，症状延后出现（跑几十毫秒后死机）。这时候 `fault_pc` 指向的是**受害者代码**，不是**肇事代码**。要回头看是不是更早的写操作越界了 —— 这也是为什么本手册反复强调边界检查。
+:::
+
+### 1.5 用 MPU 主动让错误立刻暴露（进阶）
+
+配置 MPU 把非法访问立刻变成 MemManage/BusFault，而不是悄悄跑飞：
+
+```c
+/* 把一段未使用区域设为 no-access，任何误写立即触发异常 */
+void MPU_Config_Trap(void)
+{
+    MPU_Region_InitTypeDef mpu = {0};
+    mpu.Enable           = MPU_REGION_ENABLE;
+    mpu.Number           = MPU_REGION_NUMBER0;
+    mpu.BaseAddress      = 0x20004000;         /* 未使用的 SRAM 尾部 */
+    mpu.Size             = MPU_REGION_SIZE_16KB;
+    mpu.AccessPermission = MPU_REGION_NO_ACCESS;   /* 关键 */
+    mpu.DisableExec      = MPU_INSTRUCTION_ACCESS_ENABLE;
+    mpu.IsShareable      = MPU_ACCESS_NOT_SHAREABLE;
+    HAL_MPU_ConfigRegion(&mpu);
+    HAL_MPU_Enable(MPU_PRIVILEGED_DEFAULT);
+}
+```
+
+::: warning 内核差异
+F103（Cortex-M3）支持 MPU，但**多数 F103C8 芯片不集成 MPU 外设**（需确认数据手册是否列出 MPU）。F407/H743 确定有。没有 MPU 时靠越界检查与静态分析。
+:::
+
 ### 1.3 常见 HardFault 诱因
 
 - 数组越界/野指针写坏内存；
