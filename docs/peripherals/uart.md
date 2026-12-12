@@ -268,13 +268,43 @@ int fputc(int ch, FILE *f)
 
 | 项目 | F103 | F407 | H743 |
 |------|------|------|------|
-| USART 数量 | 3 | 6 | 7+ |
-| 数据位 | 8/9 | 8/9 | 7/8/9 + 附加 FIFO |
-| FIFO | 无 | 无 | 有（可配 F8/F9 等） |
-| 总线 | USART1=APB2, 2/3=APB1 | 大部分 APB1 | 部分 APB/APB2 域 |
+| USART 数量 | 3（USART1~3） | 6（USART1/2/3/6 + UART4/5） | 7+（含 UART4/5/7/8、LPUART） |
+| 数据位 | 8/9 | 8/9 | 7/8/9 |
+| FIFO | 无 | 无 | **有**（可配 RX/TX FIFO 阈值） |
+| 过采样 | 16 倍固定 | 16 / 8 倍可选（8 倍可提波特率上限） | 16 / 8 倍 |
+| 单线半双工 | ✅ | ✅ | ✅ |
+| Modbus 定时器 | ❌ | ❌（需软件） | ❌（但 LPUART 可挂） |
+| 总线 | USART1=APB2，2/3=APB1 | USART1/6=APB2，其余 APB1 | 分属 APB1/APB2/APB4 |
+| 最高波特率 | 4.5 Mbit/s（72MHz/16） | 10.5 Mbit/s（16 倍）/ 21 Mbit/s（8 倍） | 更高 |
 
-- H7 的 USART 增加了硬件 FIFO 和更多数据位配置，更灵活；
-- API（HAL_UART_Transmit 等）在系列间基本一致，利于移植。
+::: warning 迁移时的三个坑
+1. **8 倍过采样**：F4/H7 的 `CR1.OVER8=1` 时 BRR 计算方式变了（分频变成 `/8`），**BRR 值要重算**。很多迁移代码没改 OVER8 却改了 BRR，结果波特率差一倍。
+2. **FIFO 改变"标志含义"**：H7 有 FIFO 后，`RXNE` 表示"FIFO 非空"，`TXE` 表示"FIFO 有空间"。中断里要按 `RXFNE`/`TXFNF` 处理，如果沿用 F1 的"每个字节一次中断"逻辑，就会处理错。
+3. **引脚 AF 编号**：USART1 的 TX 在 F1 是 PA9（复用推挽）、F4 是 PA9 需 `AFR=7`、H7 是 `AFR=7`（H7 的 AF 编号与 F4 相近但不保证相同），必须查各自 DS 的 AF 表。
+:::
+
+### 7.1 波特率计算的完整对照
+
+```c
+/* 统一公式：baud = fCK / (8 × (2 − OVER8) × USARTDIV)
+   OVER8=0（16 倍）：baud = fCK / (16 × USARTDIV)
+   OVER8=1（8 倍） ：baud = fCK / (8  × USARTDIV) */
+
+/* F103：72 MHz，115200 → USARTDIV = 72000000/(16×115200) = 39.0625
+        BRR = (39 << 4) | 0x1 = 0x271 （四舍五入，误差 0.16%）*/
+USART1->BRR = 0x271;
+
+/* F407：84 MHz（APB2），115200 → 84e6/(16×115200) = 45.5729
+        BRR = (45 << 4) | round(0.5729×16) = 0x2D9 */
+USART1->BRR = 0x2D9;
+
+/* F103 挂 APB1 的 USART2：PCLK1 = 36 MHz，9600 → 36e6/(16×9600) = 234.375
+        BRR = (234 << 4) | 6 = 0xEA6 */
+```
+
+::: danger 验证真实总线频率
+`USART1` 在 APB2（F103 是 72 MHz）、`USART2/3` 在 APB1（36 MHz）。**如果 PCLK1 不是 36 MHz，全部 APB1 串口都会乱码**。用 MCO 引脚输出分频后的时钟到示波器测，是最可靠的验证方式（见 [时钟系统](/core/clocks)）。
+:::
 
 ---
 
