@@ -122,7 +122,8 @@ export default defineConfig({
             { text: '电机控制实战（PWM+死区+编码器）', link: '/practice/motor-control' },
             { text: 'CMSIS-DSP 与信号处理', link: '/practice/dsp' },
             { text: '调试技巧与常见坑', link: '/practice/debug-skills' },
-            { text: '常见问题 FAQ', link: '/practice/faq' }
+            { text: '常见问题 FAQ', link: '/practice/faq' },
+            { text: '完整项目实战：温湿度记录仪', link: '/practice/full-project' }
           ]
         }
       ],
