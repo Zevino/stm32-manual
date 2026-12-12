@@ -35,8 +35,7 @@ outline: deep
 | 位 | 外设 |
 |----|------|
 | 0 | AFIO |
-| 2 | GPIOA |
-| 3 | GPIOB |
+| 2 | GPIOA || 3 | GPIOB |
 | 4 | GPIOC |
 | 5 | GPIOD |
 | 6 | GPIOE |
