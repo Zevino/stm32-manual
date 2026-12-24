@@ -1,12 +1,36 @@
 import { defineConfig } from 'vitepress'
+import { withMermaid } from 'vitepress-plugin-mermaid'
 
-export default defineConfig({
+export default withMermaid(defineConfig({
   lang: 'zh-CN',
   title: 'STM32 学习手册',
   description: '基于 STM32F103/F407/H743 的多系列细致入门手册 —— 寄存器 + HAL 双版本代码',
   cleanUrls: true,
   lastUpdated: true,
   base: '/stm32-manual/',
+
+  /* ---- SEO：sitemap + Open Graph / Twitter 卡片 / 主题色 ---- */
+  sitemap: {
+    hostname: 'https://zevino.github.io/stm32-manual/'
+  },
+  head: [
+    ['meta', { name: 'theme-color', content: '#0071e3' }],
+    ['meta', { name: 'author', content: 'Zevino' }],
+    ['meta', { name: 'keywords', content: 'STM32, STM32F103, STM32F407, STM32H743, 寄存器, HAL, 嵌入式, 单片机, FreeRTOS, 教程' }],
+    ['meta', { property: 'og:type', content: 'website' }],
+    ['meta', { property: 'og:site_name', content: 'STM32 学习手册' }],
+    ['meta', { property: 'og:title', content: 'STM32 学习手册 · 从寄存器到产品的细致教程' }],
+    ['meta', { property: 'og:description', content: 'F103 主线 · F407 / H743 对比 · 每个外设都是寄存器 + HAL 双版本代码，附完整项目实战与可编译示例工程。' }],
+    ['meta', { property: 'og:url', content: 'https://zevino.github.io/stm32-manual/' }],
+    ['meta', { property: 'og:image', content: 'https://zevino.github.io/stm32-manual/og.png' }],
+    ['meta', { property: 'og:image:width', content: '1200' }],
+    ['meta', { property: 'og:image:height', content: '630' }],
+    ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
+    ['meta', { name: 'twitter:title', content: 'STM32 学习手册 · 从寄存器到产品的细致教程' }],
+    ['meta', { name: 'twitter:description', content: 'F103 主线 · F407 / H743 对比 · 寄存器 + HAL 双版本代码' }],
+    ['meta', { name: 'twitter:image', content: 'https://zevino.github.io/stm32-manual/og.png' }],
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: '/stm32-manual/favicon.svg' }]
+  ],
 
   themeConfig: {
     logo: false,
@@ -121,9 +145,14 @@ export default defineConfig({
             { text: 'SD 卡与 FatFS 文件系统', link: '/practice/sdcard-fatfs' },
             { text: '电机控制实战（PWM+死区+编码器）', link: '/practice/motor-control' },
             { text: 'CMSIS-DSP 与信号处理', link: '/practice/dsp' },
+            { text: '无线通信：nRF24 / ESP-01 / LoRa', link: '/practice/wireless' },
+            { text: '以太网：W5500 / LAN8720 / H7 MAC', link: '/practice/ethernet' },
+            { text: 'USB 应用：HID 键鼠与 U 盘', link: '/practice/usb-apps' },
+            { text: '多外设联动：同步采集与缓存', link: '/practice/cross-peripheral' },
             { text: '调试技巧与常见坑', link: '/practice/debug-skills' },
             { text: '常见问题 FAQ', link: '/practice/faq' },
-            { text: '完整项目实战：温湿度记录仪', link: '/practice/full-project' }
+            { text: '完整项目实战：温湿度记录仪', link: '/practice/full-project' },
+            { text: '示例工程（可编译）', link: '/practice/examples' }
           ]
         }
       ],
@@ -132,6 +161,7 @@ export default defineConfig({
           text: '附录',
           collapsed: false,
           items: [
+            { text: '一页纸速查卡（可打印）', link: '/appendix/cheatsheet' },
             { text: '寄存器速查表', link: '/appendix/registers' },
             { text: '缩写与术语表', link: '/appendix/glossary' }
           ]
@@ -173,5 +203,13 @@ export default defineConfig({
 
   markdown: {
     lineNumbers: true
+  },
+
+  mermaid: {
+    theme: 'default'
+  },
+
+  mermaidPlugin: {
+    class: 'mermaid'
   }
-})
+}))

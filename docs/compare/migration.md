@@ -576,6 +576,77 @@ HAL_UART_Transmit_DMA(&huart1, tx_buf, 1);
 
 ---
 
+## 13. 反向索引：功能点 → 改哪几处代码
+
+第 1~12 节按"寄存器类别"组织。这一节反过来：**手里有一段 F103 代码，不知道要改哪里**，按功能查表。每行给出 F103 → F407 → H743 三列"改哪几处"，以及对应详解的章节。
+
+### 13.1 一行一个功能点
+
+| 功能点（在你代码里长这样） | F103 | F407 | H743 | 详解 |
+|---|---|---|---|---|
+| 进入 `main()` 后系统主频 | HSE×9，`CFGR.PLLMULL=0111`（写 7） | `PLLCFGR`：`PLLM=8, PLLN=336, PLLP=2, PLLQ=7` → 168 MHz | `PLLCKSELR` + `PLLCFGR` + `PLL1DIVR` → 480 MHz；调压 `PWR->CR3` SCALE0；Flash 等待周期 | §1 |
+| 开 GPIO 时钟 | `RCC->APB2ENR \|= IOPxEN` | `RCC->AHB1ENR \|= GPIOxEN` | `RCC->AHB4ENR \|= GPIOxEN` | §2、[时钟系统](/core/clocks) |
+| 开定时器 / UART / SPI 时钟 | `RCC->APB1ENR` / `APB2ENR` | 同名 | `RCC->APB1LENR`/`APB1HENR`/`APB2ENR`/`APB4ENR`（外设分到不同总线） | §2 |
+| 配一个推挽输出引脚 | `CRH/CRL` 4 位：`CNF=00, MODE=10` | `MODER[1:0]=01` + `OTYPER=0` + `OSPEEDR`；无上下拉 `PUPDR=00` | 同 F4（寄存器名一样） | §3、[GPIO](/peripherals/gpio) |
+| 配复用推挽（PWM/TX/SCK） | `CNF=10` + `MODE=10` | `MODER=10` + `AFR[x]=AF 号`（查数据手册复用表） | 同 F4，但 **AF 号查 H743 的复用表** | §3 |
+| 外部中断引脚映射 PA0→EXTI0 | `AFIO->EXTICR[0] = 0`（开 `AFIOEN`） | `SYSCFG->EXTICR[0] = 0`（开 `SYSCFGEN`） | `SYSCFG->EXTICR[0] = 0`（`SYSCFG` 基址 0x58000400） | [EXTI](/peripherals/exit) |
+| 引脚重映射（如 JTAG 脚做 GPIO） | `AFIO->MAPR` | 无"重映射"，靠 AFR 复用表 | 同 F4 | §3 |
+| 中断优先级 | `NVIC_SetPriority` 4 位抢占（PRIGROUP 只设一次） | 同 F1（4 位） | 同 F1（4 位，优先级分组只设一次） | [中断](/core/interrupts) |
+| 中断服务函数名 | `TIM3_IRQHandler`、`USART1_IRQHandler`、`DMA1_Channel1_IRQHandler` | 外设名同；**DMA 改为 `DMA1_Stream0_IRQHandler`** | 外设名同；DMA 为 `DMA1_Stream0_IRQHandler`；另有 `DMAMUX1_OVR_IRQHandler`、`ADC3_IRQHandler` 等 | §4 |
+| 改 1 ms 延时 / `HAL_Delay` | SysTick 时钟 `HCLK/8`，`LOAD=9000-1` | `HAL_InitTick` 用 `HCLK` 分频；`SystemCoreClock` 更新为 168 MHz | 同 F4，`SystemCoreClock` = 480 MHz；HAL 用 `uwTickFreq` | [时钟](/core/clocks) |
+| 串口收发 | `SR`/`DR`，`BRR = PCLK/baud` | 同 F1（`SR`/`DR`），`BRR` 按 APB 频率重算 | **`ISR` + `RDR`/`TDR`**，`CR1.FIFOEN`；无 `DR` 字段 | §1、[UART](/peripherals/uart) |
+| 串口波特率 | `BRR = 72000000/115200` | `BRR = 84000000/115200`（APB2=84 MHz）或 `42000000/baud`（APB1） | 按 `USARTx` 所在 APB 时钟（APB1/APB2/APB4）算；`BRR` 公式同 F1 | [UART](/peripherals/uart) |
+| 定时器 PWM / 定时中断 | `TIMx->PSC/ARR/CCMRx/CCER`，`APB1×2` 时钟 72 MHz | 寄存器同名；按 APB1=42→84 MHz 重算 PSC/ARR | 寄存器同名；按 APB 频率重算；**新外设时钟在 `RCC->APBxENR` 里** | §1、[定时器](/peripherals/timer) |
+| 定时器触发 ADC（TRGO） | `TIM3->CR2.MMS=010`；ADC `EXTSEL=100` | 同上，`EXTSEL` 选择更多（TIM2/3/4/5/8 TRGO） | 同上 + 7 位 EXTSEL | [多外设联动](/practice/cross-peripheral) |
+| 编码器接口 | `SMCR.SMS=011` | 同 F1 | 同 F1 | [定时器](/peripherals/timer) |
+| ADC 读电压 | `ADC1->DR` 单次；`CR2.SWSTART`；`SR.EOC`；ADCCLK = 72/6 | 需 `ADC_Common->CCR` 配分频/模式；`CR2.CAL` 校准；`CR1.RES=00`（12 位）；**`SR` 改为 `SR` + `DR` 读法相同** | ADC12/ADC3 由 `ADC12_COMMON`/`ADC3_COMMON` 配置；16 位；`ISR.EOCAL`/`CR.ADCAL`；DMA 走 DMAMUX | [ADC](/peripherals/adc) |
+| ADC 多通道扫描 + DMA | `SQR1.L/SQR3` + `CR1.SCAN` + `CR2.DMA` + DMA1_CH1 | `SQR1.L[3:0]` 在 `SQR1[3:0]`、`CR2.DMA` + DMA2 流（`ADC1`→DMA2_Stream0/CH0） | `SQR1` 的 `L[3:0]` 在低位，DMA 经 DMAMUX；**Cache 维护** | [ADC](/peripherals/adc) |
+| DMA 搬运 | `DMA1_Channelx->CCR/CNDTR/CPAR/CMAR`，固定通道表 | `DMA1_Streamx->CR/NDTR/PAR/M0AR/M1AR`，**`CR.CHSEL[27:25]` 选请求源** | 同 F4 的流寄存器 + **`DMAMUX1_CxCR` 配 `DMAREQ_ID`**；DMA 请求表查 H743 数据手册 | §5、[DMA](/core/dma) |
+| I²C 主机读写 | v1：`CR1/CR2/SR1/SR2/DR/CCR/TRISE` | v2：`TIMINGR`、`CR2.START/SADD/NBYTES`、`ISR`、`ICR`、`RXDR/TXDR` | 同 F4（v2） | §6、[I²C](/peripherals/i2c) |
+| SPI 收发（W25Q 等） | `CR1/CR2/SR/DR` | 同名（`CR2.FRXTH`、FIFO 使能） | **新 SPI 外设**：`CR1/CR2`、`CFG1/CFG2`、`SR`、`IFCR`、`TXDR/RXDR`；先 `SPI1->CR1 \|= SPE` 并配 `CFG2.MASTER`、`CFG1.MBR`/`DSIZE` | [SPI](/peripherals/spi) |
+| 软件片选 CS | 任意 GPIO + BSRR | 同 F1 | 同 F1 | [SPI](/peripherals/spi) |
+| 内部 Flash 擦写 | `FLASH->KEYR/CR/SR/AR`，1 KB 页 | 同名寄存器；扇区 16K/64K/128K；`FLASH->CR` 的 `SER/SNB` 位 | `FLASH->KEY1/KEY2`、`CR1/CR2`、`SR1`、`AR1/AR2`、`CCR`；128 KB 块；错误位 `OPERR/INCERR`（`SR1`/`CCR`） | [Flash](/guide/flash-option-bytes)、§7 |
+| 参数区大小/对齐 | 1 KB 对齐，页 = 1 KB | 看放哪个扇区（16K 起） | 128 KB 块对齐；**不能和代码同块** | §7 |
+| Option Bytes | `FLASH->OBR` 读，`OB->RDP/USER` 写（`0x1FFFF800`），`OPTKEYR` 解锁 | `FLASH->OPTR`、`FLASH->OPTKEYR` | `FLASH->OPTSR_CUR/OPTSR_PRG`、`FLASH->PRGKEYR`（1.2V 域）+ `FLASH->KEY2` | [Flash](/guide/flash-option-bytes) |
+| CAN 位时序 | `CAN->BTR = BRP\|TS1\|TS2\|SJW`（36 MHz APB1） | 按 APB1=42 MHz 重算（500k：例如 BRP/TS1/TS2 查 CubeMX） | `FDCAN` 是全新外设：`NBTP` + 消息 RAM（`FDCAN_CFG` 等），不是旧 CAN 寄存器 | [CAN](/peripherals/can) |
+| RTC | `RCC_BDCR` + `PWR_CR.DBP` + `RTC->CRL/CNT/PRL/ALR`（F1 老 RTC） | **新 RTC**（APB1 外设，`TR/DR/PRER/CR/WUTR`），时钟来自 LSE/LSI/HSE | 同 F4 的日历 RTC（在 D3 域，配置时钟要选来源） | [RTC](/peripherals/rtc) |
+| 看门狗 | `IWDG->KR/PR/RLR`；`WWDG->CR/CFR` | `IWDG->KR/PR/RLR/SR/WINR`（加了窗口）；`WWDG` 多了窗口配置 | 同 F4，另加窗口看门狗 `WWDG->WINR` | [看门狗](/peripherals/watchdog) |
+| USB | F1 USB FS（`USB->EPnR`、PMA 0x40006000） | `OTG_FS`（`USB_OTG_FS`、FIFO、`HAL_PCD` 底层） | `OTG_HS`（`USB_OTG_HS`、可选 ULPI）+ Cache 维护 | [USB 外设](/peripherals/usb)、[USB 应用](/practice/usb-apps) |
+| 低功耗唤醒 | `PWR->CR` LPDS/PDDS + `WFI` | `PWR->CR1` LPDS/PDDS + `PWR->CSR` | `PWR->CR1` LPMS + `PWR->CPUCR` + D3 域独立控制 | [低功耗](/practice/low-power)、[电源](/core/power) |
+| 启动文件向量表 | `startup_stm32f103xb.s` | `startup_stm32f407xx.s` | `startup_stm32h743xx.s`（H7 向量更多，DMA 是 Stream） | [内存映射](/core/memory-map) |
+| 链接脚本 | `FLASH 0x08000000 64K / RAM 0x20000000 20K` | `FLASH 0x08000000 512K / RAM 0x20000000 128K`（CCM 另算） | `FLASH 0x08000000 2M / RAM 0x20000000 128K` + `RAM_D2 0x30000000` + `RAM_D1 0x24000000`（DMA 缓冲放 D2） | [内存映射](/core/memory-map) |
+
+### 13.2 "改哪几处"的通用套路（三步）
+
+拿到任何一段 F103 代码，按这三步扫一遍，基本不会漏：
+
+```
+第 1 步 找"时钟使能 + 外设基地址"：凡出现 RCC->xxxENR、外设宏（GPIOA/TIM3/USART1）
+       → 查新芯片的 RCC 寄存器名（APB1LENR/AHB4ENR…）与头文件是否还叫这个名字
+第 2 步 找"外设寄存器布局"：若外设换了 IP（I2C v1→v2、USB FS→OTG、SPI 旧→新、CAN→FDCAN、
+       RTC 老→日历、Flash 新算法），整段驱动重写或直接用 HAL/CubeMX 生成
+第 3 步 找"数字"：PSC/ARR/BRR/ADCCLK/等待周期/扇区大小/链接脚本内存大小 —— 全部按新主频与新芯片重算
+```
+
+### 13.3 各章"迁移时最容易踩的 1 个坑"（一键跳转）
+
+| 功能 | 一句话坑 | 章 |
+|------|---------|----|
+| 时钟 | F4 的 PLL 是 M/N/P/Q，不是 `PLLMULL`；`SystemCoreClock` 要更新 | [时钟系统](/core/clocks) |
+| GPIO | F4/H7 的 GPIO 在 **AHB1/AHB4**，不是 APB2 | [GPIO](/peripherals/gpio) |
+| EXTI | `AFIO` 换成 `SYSCFG`，时钟位也换了 | [EXTI](/peripherals/exit) |
+| 定时器 | APB 分频变了，PSC/ARR 要按新的定时器时钟重算 | [定时器](/peripherals/timer) |
+| 串口 | F7/H7 是 `ISR` + `RDR/TDR`，没有 `DR` | [UART](/peripherals/uart) |
+| ADC | F4 要配 `ADC_Common->CCR` 与校准；H7 是 16 位 + 公共寄存器 | [ADC](/peripherals/adc) |
+| I²C | v2 的 START 在 `CR2`，ADDR 要写 `ICR.ADDRCF` | [I²C](/peripherals/i2c) |
+| SPI | H7 是全新 SPI IP（CFG1/CFG2/TXDR/RXDR/IFCR） | [SPI](/peripherals/spi) |
+| DMA | F4 流 + CHSEL；H7 还要 DMAMUX + Cache 维护 | [DMA](/core/dma) |
+| Flash | 擦除粒度 1 KB → 扇区/128 KB；参数区分区要重规划 | [Flash](/guide/flash-option-bytes) |
+| 低功耗 | PWR 寄存器拆分，H7 有 D1/D2/D3 域独立保持 | [低功耗](/practice/low-power) |
+| 看门狗 | LSI 频率与超时公式各系列略有差别，H7 的 IWDG 在 D3 域 | [看门狗](/peripherals/watchdog) |
+
+---
+
 ## 思考题
 
 1. 移植时"工程宏不改"会导致什么后果？为什么它排在检查清单第一位？

@@ -60,6 +60,10 @@ outline: deep
 | 2 | 1 | 0 | 高 | 下降沿 | 部分 |
 | 3 | 1 | 1 | 高 | 上升沿 | 部分 |
 
+![SPI 模式 0 时序：NSS、SCK、MOSI 与 MISO](/diagrams/spi-mode0.svg)
+
+*上图：模式 0 下 NSS 拉低选中后，SCK 空闲低；每个 bit 在上升沿采样、下降沿移位。主机 MOSI 发出 0xA5 的同时 MISO 移回从机的字节（全双工）。*
+
 ::: warning 模式必须匹配
 SPI 主从必须**用相同模式**（CPOL+CPHA），否则读到乱码或错位。查从机数据手册的时序图确定模式。W25Qxx SPI Flash 默认模式 0 或 3 都行（支持），但别的设备不一定。
 :::

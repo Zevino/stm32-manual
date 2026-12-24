@@ -81,6 +81,10 @@ START：SCL=1 期间 SDA 高→低          STOP：SCL=1 期间 SDA 低→高
                            └── 由接收方拉低 = ACK
 ```
 
+![I2C 一帧：START、7 位地址 + R/W、ACK、8 位数据、ACK、STOP](/diagrams/i2c-frame.svg)
+
+*上图：以 OLED（地址 0x3C）写一帧为例。START/STOP 只发生在 SCL 高电平期间的 SDA 变化；第 9 个时钟由接收方拉低 SDA 表示 ACK。*
+
 **写事务**：`START | 7bit地址+W | ACK | 数据 | ACK | … | 数据 | ACK | STOP`；
 **读事务必须用「重复起始（Repeated START, Sr）」**，否则 STOP 之后另一台设备可能抢走总线：
 

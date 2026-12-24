@@ -12,7 +12,7 @@ outline: deep
 - 说出 F103/F407/H743 的 Flash 页大小与编程单元差异；
 - 手写解锁、擦除、编程、锁定的完整流程；
 - 理解读保护（RDP）、写保护（WRP）的设置与代价；
-- 配置 nRST_STOP / nRST_STDBY 等 Option Bytes；
+- 配置 RDP / WRP / BOR / nBOOT1 / IWDG_SW 等 F103 真实存在的 Option Bytes（并知道 F4/H7 才有的那些）；
 - 用 Flash 末尾保存掉电不丢失的参数。
 
 > [Bootloader](/practice/bootloader) 里只用到了 Flash 编程的一部分；这里把整套讲全。
@@ -158,56 +158,100 @@ FLASH->CR &= ~FLASH_CR_PG;
 
 Option Bytes 存在 Flash 的专用区域（F103 在 `0x1FFFF800` 起），控制启动与保护行为。
 
-### 4.1 常用 Option Bytes
+### 4.1 F103 的 Option Bytes 真实布局
 
-| 选项 | 作用 |
-|------|------|
-| **RDP** | 读保护级别（0=无保护，1=保护，2=禁止调试） |
-| **WRP** | 写保护区域（防止代码被误改） |
-| **BOR_LEVEL** | 掉电复位阈值档位 |
-| **nRST_STOP** | 进 Stop 时是否复位（1=不复位，保留） |
-| **nRST_STDBY** | 进 Standby 时是否复位 |
-| **nBOOT1** | BOOT1 的默认值 |
-| **IWDG_START** | 上电自动启动独立看门狗 |
-| **SDKP** | 调试端口禁用 |
+F103（中容量）的 Option Bytes 是 `0x1FFFF800` 起的一段独立区域，共 8 个半字：
+`RDP`、`USER`、`Data0`、`Data1`、`WRP0~WRP3`（每个都带一份反码，硬件读出时校验）。
+HAL 的 `OB_TypeDef` 与此一一对应。**没有** `BOR_LEVEL`、`nBOOT1`、`SDKP` —— 那是 F4/H7 才有的选项。
+
+`USER` 字节（RM0008 / 参考手册"选项字节"一节）：
+
+| 位 | 名称 | 含义 |
+|----|------|------|
+| 0 | **WDG_SW** | 看门狗选择：`1` = 软件启动 IWDG（复位默认），`0` = **上电硬件自动启动 IWDG** |
+| 1 | **nRST_STOP** | 进 Stop 是否复位：`1` = 不复位（保留 SRAM，默认），`0` = 进 Stop 触发复位 |
+| 2 | **nRST_STDBY** | 进 Standby 是否复位：`1` = 不复位（默认），`0` = 进 Standby 触发复位 |
+| 3~7 | 保留 | HAL 写 USER 时用 `0x88` 置位保留位（`OB->USER = cfg \| 0x88`） |
+
+其余选项：
+
+| 选项 | 位置 | 作用 |
+|------|------|------|
+| **RDP** | `0x1FFFF800` | 读保护：`0xA5` = 无保护，`0x00` = 读保护（调试器读 Flash 会报错） |
+| **WRP0~3** | `0x1FFFF808` 起 | 写保护，每半字管 4 个页（中容量 32 页 → 8 组 × 4 页） |
+| **Data0/Data1** | `0x1FFFF804/6` | 用户自由存储的 2 字节（掉电保持，常用来存序列号/版本） |
+| **USER** | `0x1FFFF802` | 见上表 |
+
+::: tip README 中"F103 读保护只有 2 级"
+F103 的 RDP 是 1 位：`0xA5` 无保护 / 其它值保护（0x00 标准写法）。"级别 2 永久锁死"是 F4/H7 的 RDP2，**F103 没有**。
+:::
 
 ### 4.2 为什么 nRST_STOP 重要
 
-如果 `nRST_STOP = 0`，进 Stop 模式时芯片会**复位**，程序从 Reset 重新开始 —— 这正好是 Standby 的行为，等于 Stop 失去"保持 SRAM 从原处继续"的优势。
+复位默认 `nRST_STOP=1`：进 Stop 后唤醒时 SRAM 保留、程序从 WFI 后面继续。若被写成 0，进 Stop 的瞬间芯片复位，程序从 Reset 重来 —— 相当于 Standby 的行为，Stop 的低功耗"续跑"优势就没了。低功耗程序进 Stop 后异常重启，先查 `FLASH->OBR` bit3。
 
-::: tip 进 Stop 前必查
-低功耗程序进 Stop 前异常重启，先查 Option Bytes 的 nRST_STOP 是否被设成 0。CubeMX 的 Option 里可以配置。
-:::
+### 4.3 用 WDG_SW=0 做安全兜底
 
-### 4.3 用 IWDG_START 做安全兜底
-
-设 `IWDG_START=1` 后，上电即自动启动看门狗（用最大预分频），程序必须尽快喂狗才能活下来。适合安全相关设备：程序没跑起来就会被复位。
+`USER.WDG_SW=0` 后，**上电即硬件启动 IWDG**（用最大分频/最大重装），程序必须尽快喂狗才能活下来 —— 连"启动卡在 SystemInit"都能被复位救回。代价是调试时必须在 DBGMCU 里冻结看门狗，否则单步就复位。注意这个位叫 `WDG_SW`（旧版文档里写作 IWDG_SW），不是独立的"IWDG_START"选项。
 
 ### 4.4 读写 Option Bytes（F103 寄存器版）
 
+要点：① 先正常解锁 Flash（KEYR），再写 `OPTKEYR` 解锁 Option 区（`CR.OPTWRE` 置位）；② **修改任何 Option 字节都要先整块擦除 Option 区**；③ 编程用 `OPTPG`，写的是 `OB->xxx` 地址；④ 最后软复位让新选项重新加载（`HAL_FLASH_OB_Launch()` 内部就是 `NVIC_SystemReset()`）。
+
 ```c
-void option_bytes_modify_rdp(uint8_t rdp)
+/* 把全部 Option Bytes 改回"无保护 + 默认 USER"：
+ * RDP=0xA5, USER=0x3F（WDG_SW=1, nRST_STOP=1, nRST_STDBY=1）*/
+
+#define OB_BASE   0x1FFFF800UL
+typedef struct { __IO uint16_t RDP, USER, Data0, Data1, WRP0, WRP1, WRP2, WRP3; } OB_TypeDef;
+#define OB  ((OB_TypeDef *)OB_BASE)
+
+static void flash_unlock_all(void)
 {
-    while (FLASH->SR & FLASH_SR_BSY) { }
+    if (FLASH->CR & (1UL << 7)) {              /* LOCK */
+        FLASH->KEYR = 0x45670123UL;
+        FLASH->KEYR = 0xCDEF89ABUL;
+    }
+    FLASH->OPTKEYR = 0x45670123UL;             /* Option 区专用解锁序列 */
+    FLASH->OPTKEYR = 0xCDEF89ABUL;
+    /* 解锁成功后 CR 的 bit9 OPTWRE 自动置位 */
+}
 
-    /* Option Bytes 解锁：另一对密钥 */
-    FLASH->OPTKEYR = 0x45670123;
-    FLASH->OPTKEYR = 0xCDEF89AB;
+static void flash_wait(void) { while (FLASH->SR & (1UL << 0)) { } }   /* BSY */
 
-    FLASH->CR |= FLASH_CR_OPTER;              /* 擦 Option 区 */
-    FLASH->CR |= FLASH_CR_STRT;
-    while (FLASH->SR & FLASH_SR_BSY) { }
-    FLASH->CR &= ~FLASH_CR_OPTER;
+void option_bytes_factory_default(void)
+{
+    flash_unlock_all();
+    FLASH->SR = 0x34U;                         /* 清 EOP/PGERR/WRPRTERR */
 
-    FLASH->CR |= FLASH_CR_OPTPG;              /* 编程 Option */
-    FLASH->OBR->RDPRT = rdp;                  /* 设置读保护 */
-    while (FLASH->SR & FLASH_SR_BSY) { }
-    FLASH->CR &= ~FLASH_CR_OPTPG;
+    /* 1. 擦除整个 Option 区 */
+    FLASH->CR |= (1UL << 5);                   /* OPTER */
+    FLASH->CR |= (1UL << 6);                   /* STRT */
+    flash_wait();
+    FLASH->CR &= ~(1UL << 5);
+
+    /* 2. 逐半字编程 8 个 Option 字节 */
+    static const uint16_t cfg[8] = {
+        0xA5, 0x3F, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF   /* RDP,USER,Data0,Data1,WRP0~3 */
+    };
+    FLASH->CR |= (1UL << 4);                   /* OPTPG */
+    for (uint32_t i = 0; i < 8U; i++)
+        ((__IO uint16_t *)OB_BASE)[i] = cfg[i];
+    flash_wait();
+    FLASH->CR &= ~(1UL << 4);
+
+    /* 3. 锁定并复位，让新 Option 生效 */
+    FLASH->CR |= (1UL << 7);
+    NVIC_SystemReset();
 }
 ```
 
-::: danger 提高/解除 RDP 会全擦 Flash
-F103 把 RDP 从级别 1 改回 0，**触发整片 Flash 全擦**（代码全部丢失）。这是防固件被读出的安全设计。设置前必须准备好可重新烧录固件。
+::: warning 请不要在量产里直接抄 `option_bytes_factory_default`
+上面把 WRP 全写成 0xFF（无写保护）是"恢复出厂"的写法。真要设写保护/读保护时，**只改那一个半字**，其余半字必须保持或写回当前值 —— 因为擦除 Option 区会把整块清空，漏写某一项等于把它改回 0，可能触发意外保护或全片擦除。
+:::
+
+::: danger 解除 RDP 会全擦 Flash
+F103 把 RDP 从"保护"改回无保护（`0xA5`），**触发整片 Flash 全擦**（代码全部丢失）。这是防固件被读出的安全设计。设置前必须准备好可重新烧录固件。写保护（WRP）则只影响被保护的页，不会全擦。
 :::
 
 ---
@@ -219,14 +263,18 @@ F103 把 RDP 从级别 1 改回 0，**触发整片 Flash 全擦**（代码全部
 ### 5.1 方案
 
 ```
-F103C8 Flash 布局：
+F103C8 Flash 布局（1 KB / 页，共 64 页）：
 0x08000000 ┌─────────────────┐
-           │ 程序代码          │
-0x0800FC00 ├─────────────────┤  ← 倒数第二页：参数页
-0x0800FFF0 │ 参数（带 CRC）   │
-0x0800FFF8 ├─────────────────┤  ← 最后一两页：备份槽
-0x08010000 └─────────────────┘
+           │ 程序代码          │  ← 通常 10~30 KB
+           │  ...             │
+0x0800F800 ├─────────────────┤  ← 第 62 页（0x0800F800~0x0800FBFF）
+           │  参数主槽         │
+0x0800FC00 ├─────────────────┤  ← 第 63 页（最后一页，0x0800FC00~0x0800FFFF）
+           │  参数备份槽       │
+0x0800FFFF └─────────────────┘
 ```
+
+> 这两页必须写进链接脚本的 `MEMORY { FLASH (rx) : LENGTH = 62K }` 里"让出来"，否则程序长到 62 KB 以后会覆盖参数区而不自知（见 [Bootloader 的链接脚本](/practice/bootloader)）。
 
 ```c
 #define PARAM_PAGE   0x0800FC00U
