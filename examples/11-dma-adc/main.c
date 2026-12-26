@@ -34,7 +34,9 @@ static void adc_dma_init(void)
     ADC1->SQR1 = 0;                         /* L=0 表示 1 次转换（1 个通道） */
     ADC1->SQR3 = 0;                         /* 通道 0 */
 
-    ADC1->CR2 |= ADC_CR2_CAL;
+    ADC1->CR2 |= ADC_CR2_RSTCAL;            /* 复位校准寄存器 → 等清零 */
+    while ((ADC1->CR2 & ADC_CR2_RSTCAL) != 0) { }
+    ADC1->CR2 |= ADC_CR2_CAL;               /* 执行校准 → 等清零 */
     while ((ADC1->CR2 & ADC_CR2_CAL) != 0) { }
 
     /* DMA1_Channel1：外设=ADC1->DR（不增），内存=adc_buf（递增），循环模式 */
@@ -46,8 +48,11 @@ static void adc_dma_init(void)
                     | DMA_CCR_HTIE | DMA_CCR_TCIE;          /* 半满 + 全满 */
     DMA1->CH[0].CCR |= DMA_CCR_EN;
 
-    /* ADC 的 DMA 使能 + 连续转换：每个 EOC 都会产生 DMA 请求（F1 上 ADC1 固定接 DMA1_CH1） */
-    ADC1->CR2 |= ADC_CR2_DMA | ADC_CR2_CONT | ADC_CR2_SWSTART;
+    /* ADC 的 DMA 使能 + 连续转换：每个 EOC 都会产生 DMA 请求（F1 上 ADC1 固定接 DMA1_CH1）
+       软件触发源 EXTSEL=111 + EXTTRIG=1 必须先配好，SWSTART 才会被接受 */
+    ADC1->CR2 |= ADC_CR2_DMA | ADC_CR2_CONT
+               | ADC_CR2_EXTSEL_2 | ADC_CR2_EXTSEL_1 | ADC_CR2_EXTSEL_0 | ADC_CR2_EXTTRIG
+               | ADC_CR2_SWSTART;
 
     NVIC_SetPriority(DMA1_Channel1_IRQn, 3);
     NVIC_EnableIRQ(DMA1_Channel1_IRQn);

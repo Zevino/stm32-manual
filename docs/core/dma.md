@@ -46,19 +46,23 @@ graph LR
 
 ### 2.1 控制器与通道
 
-- **DMA1**：7 个通道（Channel 1~7），可访问外设（外设地址固定）+ 内存；
-- **DMA2**：5 个通道（F103 的互联型/大容量才有 DMA2），可访问外设 + 内存 + **内存到内存**；
+- **DMA1**：7 个通道（Channel 1~7），可访问外设（外设地址固定）+ 内存，也支持**内存到内存**（`CCR.MEM2MEM`）；
+- **DMA2**：5 个通道（F103 的大容量 / 互联型才有 DMA2，中容量 C8/CB 只有 DMA1），同样支持内存到内存；
 - 每个通道有一个对应的外设请求，**通道和请求的映射是固定的**（不是任意分配）。
 
-### 2.2 F103 通道请求映射表（部分）
+### 2.2 F103 通道请求映射表（中容量，RM0008 表 78 / 图 50）
 
-| DMA 通道 | 外设请求 |
+| DMA1 通道 | 外设请求（任选其一，不能同时用） |
 |----------|---------|
-| DMA1_Channel1 | ADC1、TIM2_CH3/CH4 |
-| DMA1_Channel4 | USART1_TX、SPI1_RX |
-| DMA1_Channel5 | USART1_RX、SPI1_TX |
-| DMA1_Channel6 | USART2_TX、I2C1_TX |
-| DMA1_Channel7 | USART2_RX、I2C1_RX |
+| Channel1 | ADC1、TIM2_CH3、TIM4_CH1 |
+| Channel2 | SPI1_RX、USART3_TX、TIM1_CH1、TIM2_UP |
+| Channel3 | SPI1_TX、USART3_RX、TIM1_CH2、TIM3_CH3、TIM3_UP |
+| Channel4 | SPI2/I2S2_RX、USART1_TX、I2C2_TX、TIM1_CH4、TIM1_TRIG、TIM1_COM、TIM4_CH2 |
+| Channel5 | SPI2/I2S2_TX、USART1_RX、I2C2_RX、TIM1_UP、TIM2_CH1、TIM4_CH3 |
+| Channel6 | USART2_RX、I2C1_TX、TIM1_CH3、TIM3_CH1、TIM3_TRIG |
+| Channel7 | USART2_TX、I2C1_RX、TIM2_CH2、TIM2_CH4、TIM4_UP |
+
+> ADC1 和 ADC2 共用 DMA1_Channel1（不能同时各自 DMA）；SPI1 的 RX/TX 分别在 Channel2/Channel3，SPI2 的 RX/TX 分别在 Channel4/Channel5——所以 SPI 做全双工 DMA 要占两个通道。大容量/互联型（F103xE/HD、F105/107）多一个 DMA2，映射另查表。
 
 ::: warning 通道不能随便选
 F103 里"UART1_RX"只能配到 DMA1_Channel5，配到别的通道不工作。这与 F4/H7 的"流+DMAMUX 任意映射"完全不同（见下节）。
@@ -100,7 +104,7 @@ MINC     bit7   内存地址自增：1=内存地址每个字节后+1（搬数组
 PSIZE[1:0] bit9:8  外设数据宽度：00=8位, 01=16位, 10=32位
 MSIZE[1:0] bit11:10 内存数据宽度
 PL[1:0]  bit13:12 优先级
-MEM2MEM bit14  内存到内存：1=使能（仅 DMA2）
+MEM2MEM bit14  内存到内存：1=使能（DMA1/DMA2 都支持；此时不需外设请求，置 EN 即开始搬）
 ```
 
 ### 4.2 其它通道寄存器
@@ -163,10 +167,8 @@ void UART1_DMA_RX_Init(void)
     DMA1_Channel5->CPAR  = (uint32_t)&USART1->DR;
     DMA1_Channel5->CMAR  = (uint32_t)rx_buf;
     DMA1_Channel5->CNDTR = RX_BUF_SIZE;           /* 最大搬这么多 */
-    DMA1_Channel5->CCR   = DMA_CCR_MINC          /* 内存地址自增 */
-                         | DMA_CCR_PSIZE_8        /* 8 位数据 */
-                         | DMA_CCR_MSIZE_8
-                         | DMA_CCR_DIR;           /* 外设→内存 */
+    DMA1_Channel5->CCR   = DMA_CCR_MINC;         /* 内存自增；DIR=0 即外设→内存 */
+                                                 /* PSIZE/MSIZE 留 00 = 8 位，串口字节搬运不用写 */
 
     /* 5. 使能 DMA 通道 */
     DMA1_Channel5->CCR |= DMA_CCR_EN;
@@ -212,21 +214,27 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
 
 ---
 
-## 六、内存到内存搬运（DMA2）
+## 六、内存到内存搬运（MEM2MEM）
+
+思路是让源地址当"外设地址"（`CPAR`）、目的地址当"内存地址"（`CMAR`）；`MINC=1` 让目的地址自增，`PINC=0` 让源地址不动。搬运方向不重要，因为两边都是内存：
 
 ```c
-/* F103 用 DMA2 把 src 的 64 字节拷到 dst（CPU 不参与）*/
-DMA2_Channel4->CPAR  = (uint32_t)src;
-DMA2_Channel4->CMAR  = (uint32_t)dst;
-DMA2_Channel4->CNDTR = 64;
-DMA2_Channel4->CCR   = DMA_CCR_MINC | DMA_CCR_MEM2MEM
-                     | DMA_CCR_PSIZE_32 | DMA_CCR_MSIZE_32;
-DMA2_Channel4->CCR  |= DMA_CCR_EN;
-/* 等待传输完成（MEM2MEM 不会自动触发中断，需轮询/自行处理）*/
-while (DMA2_Channel4->CNDTR != 0) { }
+/* F103 把 src 的 64 个 uint16_t 拷到 dst（CPU 不参与）。中容量只有 DMA1，任选一个空闲通道 */
+DMA1_Channel4->CPAR  = (uint32_t)src;        /* 源地址（不自增） */
+DMA1_Channel4->CMAR  = (uint32_t)dst;        /* 目的地址 */
+DMA1_Channel4->CNDTR = 64;
+DMA1_Channel4->CCR   = DMA_CCR_MINC          /* 目的地址自增（PINC 不置：源不动） */
+                     | DMA_CCR_PSIZE_0       /* PSIZE=01：源 16 位 */
+                     | DMA_CCR_MSIZE_0       /* MSIZE=01：目的 16 位 */
+                     | DMA_CCR_MEM2MEM;      /* bit14 */
+DMA1_Channel4->CCR  |= DMA_CCR_EN;           /* MEM2MEM 不需外设请求，EN 一置立即开始 */
+while (DMA1_Channel4->CNDTR != 0) { }        /* 轮询等完成（或开 TCIE 进中断）*/
 ```
 
-> 注意 F103 只有 DMA2 支持 MEM2MEM；DMA1 不支持内存到内存。
+> 上面演示的是 16 位拷贝；要搬 `uint32_t` 就把 `PSIZE_0`/`MSIZE_0` 换成 `PSIZE_1`/`MSIZE_1`（`10` = 32 位）。MEM2MEM 下 `DIR` 没有意义（硬件固定从 `CPAR` 读、往 `CMAR` 写），`CIRC` 也不要开。
+
+> - F103 的 DMA1 和 DMA2 都支持 `MEM2MEM`（只是中容量 Blue Pill 只有 DMA1；大容量/互联型多出 DMA2）。
+> - ST 的 CMSIS 头文件里**没有** `DMA_CCR_PSIZE_8/16/32` 这种名字，只有两个位 `DMA_CCR_PSIZE_0`（= 1<<8）和 `DMA_CCR_PSIZE_1`（= 2<<8），MSIZE 同理。`00 = 8 位、01 = 16 位（PSIZE_0）、10 = 32 位（PSIZE_1）、11 保留`。写 16 位就是 `DMA_CCR_PSIZE_0 | DMA_CCR_MSIZE_0`，写 32 位就是 `DMA_CCR_PSIZE_1 | DMA_CCR_MSIZE_1`，写 8 位什么都不用加。
 
 ---
 
@@ -268,7 +276,7 @@ HAL_SPI_Receive_DMA(&hspi1, rx_buf, len);
 
 ## 思考题
 
-1. F103 的 DMA1_Channel5 只能做 USART1_RX/SPI1_TX，能不能随意改做别的外设？为什么？
+1. F103 的 DMA1_Channel5 可以做 USART1_RX、SPI2_TX、I2C2_RX、TIM1_UP、TIM2_CH1、TIM4_CH3，能不能随意改做别的外设？为什么？
 2. DMA 传输完成后 `CNDTR` 是多少？
 3. 为什么 ADC 连续采集常用 DMA 的循环模式（CIRC）？
 4. H7 上 DMA 接收数据后，CPU 读取前为什么要 `InvalidateDCache()`？
@@ -280,7 +288,7 @@ HAL_SPI_Receive_DMA(&hspi1, rx_buf, len);
 1. 不能。F103 的 DMA 通道与外设请求是**固定映射**（硬件布线决定），配到别的通道无效。这是 F1 的一个限制。
 2. 传输完成后 `CNDTR` 归 0。
 3. 循环模式（CIRC）让 DMA 地址在到达缓冲区末尾时自动回到开头，无需 CPU 介入即可连续采集、连续覆盖缓冲区。配合半传输/传输完成中断做双缓冲。
-4. 因为 D-Cache 里可能是旧数据，`InvalidateDCache()` 使缓存失效，强制 CPU 下次从内存重新读取，保证读到的是 DMA 真正写入的新数据。
+4. 因为 D-Cache 里可能是旧数据，`InvalidateDCache()` 使缓存失效，强制 CPU 下次从内存重新读取，保证读到的是 DMA 真正写入的新数据。只清一段用 `SCB_InvalidateDCache_by_Addr((uint32_t*)buf, len)`（地址按 32 字节对齐），别整片失效。
 5. F4 的 DMA 改成了"流"结构，每个流有 CHSEL 选择请求源，机制与 F1 的固定通道完全不同，所以要重写。
 
 </details>

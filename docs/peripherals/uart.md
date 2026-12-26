@@ -268,18 +268,18 @@ int fputc(int ch, FILE *f)
 
 | 项目 | F103 | F407 | H743 |
 |------|------|------|------|
-| USART 数量 | 3（USART1~3） | 6（USART1/2/3/6 + UART4/5） | 7+（含 UART4/5/7/8、LPUART） |
+| USART 数量 | 3（USART1/2/3） | 6（USART1/2/3/6 + UART4/5） | 9：USART1/2/3/6 + UART4/5/7/8 + LPUART1 |
 | 数据位 | 8/9 | 8/9 | 7/8/9 |
 | FIFO | 无 | 无 | **有**（可配 RX/TX FIFO 阈值） |
 | 过采样 | 16 倍固定 | 16 / 8 倍可选（8 倍可提波特率上限） | 16 / 8 倍 |
 | 单线半双工 | ✅ | ✅ | ✅ |
 | Modbus 定时器 | ❌ | ❌（需软件） | ❌（但 LPUART 可挂） |
 | 总线 | USART1=APB2，2/3=APB1 | USART1/6=APB2，其余 APB1 | 分属 APB1/APB2/APB4 |
-| 最高波特率 | 4.5 Mbit/s（72MHz/16） | 10.5 Mbit/s（16 倍）/ 21 Mbit/s（8 倍） | 更高 |
+| 最高波特率 | 4.5 Mbit/s（72 MHz ÷ 16，OVER8 不可选） | 5.25 Mbit/s（84 MHz ÷ 16）/ 10.5 Mbit/s（OVER8=1，÷ 8） | 7.5 Mbit/s（120 MHz ÷ 16）/ 15 Mbit/s（OVER8=1） |
 
 ::: warning 迁移时的三个坑
 1. **8 倍过采样**：F4/H7 的 `CR1.OVER8=1` 时 BRR 计算方式变了（分频变成 `/8`），**BRR 值要重算**。很多迁移代码没改 OVER8 却改了 BRR，结果波特率差一倍。
-2. **FIFO 改变"标志含义"**：H7 有 FIFO 后，`RXNE` 表示"FIFO 非空"，`TXE` 表示"FIFO 有空间"。中断里要按 `RXFNE`/`TXFNF` 处理，如果沿用 F1 的"每个字节一次中断"逻辑，就会处理错。
+2. **FIFO 改变"标志含义"**：F7 的 USART 没有 FIFO（`ISR`/`RDR`/`TDR` 只是 F4 那套 `SR`/`DR` 换了名字，`ISR.RXNE`/`TXE` 仍是一字节一个）；**H7 才有 FIFO**（`CR1.FIFOEN=1`）：此时 `ISR.RXFNE`/`TXFNF` 表示"RX FIFO 非空 / TX FIFO 非满"，`CR3.RXFTCFG`/`TXFTCFG` 设中断阈值，一次可连读多个字节——中断里别再假设"一次中断只有一个字节"。FIFOEN=0 时行为与 F7 相同。
 3. **引脚 AF 编号**：USART1 的 TX 在 F1 是 PA9（复用推挽）、F4 是 PA9 需 `AFR=7`、H7 是 `AFR=7`（H7 的 AF 编号与 F4 相近但不保证相同），必须查各自 DS 的 AF 表。
 :::
 
@@ -291,7 +291,7 @@ int fputc(int ch, FILE *f)
    OVER8=1（8 倍） ：baud = fCK / (8  × USARTDIV) */
 
 /* F103：72 MHz，115200 → USARTDIV = 72000000/(16×115200) = 39.0625
-        BRR = (39 << 4) | 0x1 = 0x271 （四舍五入，误差 0.16%）*/
+        BRR = (39 << 4) | 0x1 = 0x271 （625/16 恰好 = 39.0625，误差 0%）*/
 USART1->BRR = 0x271;
 
 /* F407：84 MHz（APB2），115200 → 84e6/(16×115200) = 45.5729

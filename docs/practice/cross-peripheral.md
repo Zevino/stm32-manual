@@ -114,6 +114,8 @@ void adc_dma_init(void)
     ADC1->CR2 = ADC_CR2_ADON;              /* 先上电 */
     for (volatile uint32_t i = 0; i < 1000U; i++) { }
 
+    ADC1->CR2 |= ADC_CR2_RSTCAL;           /* 先复位校准寄存器 */
+    while (ADC1->CR2 & ADC_CR2_RSTCAL) { } /* 硬件自动清 */
     ADC1->CR2 |= ADC_CR2_CAL;              /* 开始校准 */
     while (ADC1->CR2 & ADC_CR2_CAL) { }    /* 硬件自动清，校准约 83 个 ADCCLK */
 
@@ -126,8 +128,8 @@ void adc_dma_init(void)
     DMA1_Channel1->CMAR  = (uint32_t)adc_buf;
     DMA1_Channel1->CNDTR = N;
     DMA1_Channel1->CCR   = DMA_CCR_MINC          /* 内存地址递增 */
-                         | DMA_CCR_PSIZE_16      /* 外设 16 位 */
-                         | DMA_CCR_MSIZE_16      /* 内存 16 位 */
+                         | DMA_CCR_PSIZE_0       /* PSIZE=01：外设 16 位（bit8） */
+                         | DMA_CCR_MSIZE_0       /* MSIZE=01：内存 16 位（bit10） */
                          | DMA_CCR_CIRC          /* 循环：到 N 后自动回到 0 */
                          | DMA_CCR_HTIE          /* 半传输中断 */
                          | DMA_CCR_TCIE;         /* 传输完成中断 */
@@ -200,7 +202,7 @@ int main(void)
     SystemClock_Config();
     MX_GPIO_Init(); MX_DMA_Init(); MX_ADC1_Init(); MX_TIM3_Init();
 
-    HAL_ADCEx_Calibration_Start(&hadc1);               /* F1/F4 都要校准 */
+    HAL_ADCEx_Calibration_Start(&hadc1);               /* 仅 F103 需要（F4/F7 无硬件校准，H7 用带两参数的版本） */
     HAL_ADC_Start_DMA(&hadc1, (uint32_t *)adc_buf, N); /* 内部把 DMA 开成循环并挂回调 */
     HAL_TIM_Base_Start(&htim3);                        /* 启动 TRGO：开始触发 */
 
@@ -216,7 +218,7 @@ int main(void)
 | 坑 | 说明 | 对策 |
 |----|------|------|
 | **只搬一次就停** | 忘了 `DMA_CCR_CIRC`（DMA 默认 Normal 模式，搬完 N 次就停） | 置 `CIRC`；HAL 用 `HAL_ADC_Start_DMA` 且 CubeMX 勾 DMA Continuous Requests |
-| **第一次触发时转换没起来** | ADC 需要上电稳定 + 校准后才能接收触发；TRGO 已经先跑了 | 先启动 DMA/ADC，再 `TIM3->CR1 \|= CEN`；或丢弃前 2 个触发 |
+| **第一次触发时转换没起来** | ADC 上电需等 tSTAB（F103 还要 RSTCAL+CAL），HAL 是 `HAL_ADC_Start_DMA` 内部先使能（H7 还要等 LDO 稳定）；TRGO 已经先跑了 | 先启动 DMA/ADC，再 `TIM3->CR1 \|= CEN`；或丢弃前 2 个触发 |
 | **触发后采样率只有目标的一半** | PA0 同时被规则组和注入组？不——通常是 `CONT=1` 时外部触发被忽略而按最快速度连续转，或 TIM 时钟没算 ×2 | 关 `CONT`；用示波器翻一个 GPIO（在 EOC 中断里置位）测实际采样率 |
 
 ::: tip 在"中断里翻转 GPIO"度量真实采样率
@@ -268,8 +270,7 @@ void uart_dma_rx_start(USART_TypeDef *u, DMA_Channel_TypeDef *ch, IRQn_Type irq)
     ch->CPAR  = (uint32_t)&u->DR;
     ch->CMAR  = (uint32_t)rb;
     ch->CNDTR = RB_SIZE;
-    ch->CCR   = DMA_CCR_MINC | DMA_CCR_PSIZE_8 | DMA_CCR_MSIZE_8
-              | DMA_CCR_CIRC | DMA_CCR_DIR;
+    ch->CCR   = DMA_CCR_MINC | DMA_CCR_CIRC | DMA_CCR_DIR;   /* PSIZE/MSIZE 留 00 = 8 位 */
     ch->CCR  |= DMA_CCR_EN;
     u->CR3   |= USART_CR3_DMAR | USART_CR3_EIE;   /* DMAR + 错误中断（可选） */
     u->CR1   |= USART_CR1_IDLEIE;
@@ -458,8 +459,7 @@ static void spi1_tx_dma(const uint8_t *buf, uint16_t len)
     DMA1_Channel3->CPAR   = (uint32_t)&SPI1->DR;
     DMA1_Channel3->CMAR   = (uint32_t)buf;
     DMA1_Channel3->CNDTR  = len;
-    DMA1_Channel3->CCR    = DMA_CCR_DIR | DMA_CCR_MINC
-                          | DMA_CCR_PSIZE_8 | DMA_CCR_MSIZE_8;
+    DMA1_Channel3->CCR    = DMA_CCR_DIR | DMA_CCR_MINC;  /* PSIZE/MSIZE 留 00 = 8 位 */
     SPI1->CR2 |= SPI_CR2_TXDMAEN;        /* SPI 发送请求使能 DMA */
     tft_dma_busy = 1;
     DMA1_Channel3->CCR |= DMA_CCR_EN;

@@ -82,8 +82,8 @@ PWM 频率   f_PWM = f_TIM / ((PSC+1) × (ARR+1))
 
 ```
 BRR = f_PCLK / baud（OVER8=0 时 = f/baud；为 16 倍过采样，小数部分在低 4 位 占/16）
-115200 @72 MHz: 72000000/115200 = 625 = 0x0271
-8N1: CR1 = UE | TE | RE | M=01(8位) | PCE=0
+115200 @72 MHz: 72000000/115200 = 625 = 0x0271（精确无误差）
+8N1: CR1 = UE | TE | RE | M=00(8位) | PCE=0   （M=01 是 9 位数据位，bit12）
 发送: while(!(SR & TXE)); DR = c;
 接收: if(SR & RXNE) c = DR;  （先读 SR 再读 DR）
 中断: CR1 |= RXNEIE; NVIC_EnableIRQ(USARTx_IRQn); 中断里 if(SR & RXNE) 读 DR
@@ -94,8 +94,8 @@ DMA  : CR3 |= DMAR/ DMAT; DMA 通道 CPAR = &USART->DR
 | 系列差异 | 寄存器 |
 |---------|--------|
 | F1 / F4 | `SR` + `DR` |
-| F7 / H7 | `ISR` + `RDR` / `TDR`（字段名变了，`DR` 不再存在）、FIFO 使能位 `CR1.FIFOEN` |
-| H7 | `BRR` 有自动波特率、接收 FIFO 阈值 `CR3.RXFTCFG` |
+| F7 | `ISR` + `RDR` / `TDR`（字段名变了，`DR` 不再存在）；**无 FIFO**、无 `CR1.FIFOEN` |
+| H7 | 同 F7 的 `ISR`/`RDR`/`TDR`，另加 `CR1.FIFOEN`（bit29）FIFO 使能、`CR3.RXFTCFG`/`TXFTCFG` 收发 FIFO 阈值、`ISR.RXFNE/TXFNF`（FIFO 非空/非满，FIFOEN=0 时等同 RXNE/TXE） |
 
 ---
 
@@ -152,8 +152,8 @@ ADC 时钟 ≤ 14 MHz（F1）: ADCPRE=/6 @72 MHz → 12 MHz
 | 步骤 | F103 寄存器 |
 |------|------------|
 | 上电 | `CR2 |= ADON`，等 ≥ 1 µs（通常几个循环） |
-| 校准 | `CR2 |= CAL`，等硬件清（仅 F1；F4 也要校准 `ADC_CR2_CAL` / HAL_ADCEx_Calibration_Start） |
-| 单次 | `CR2 |= SWSTART`（SWSTART=1, EXTSEL=111）、等 `SR.EOC`、读 `DR` |
+| 校准 | `CR2 |= RSTCAL` 等清 → `CR2 |= CAL` 等清（**仅 F1 这样**；F4/F7 没有校准位） |
+| 单次 | 先 `CR2.EXTSEL=111` + `CR2.EXTTRIG=1`，再 `CR2 |= SWSTART`；等 `SR.EOC`、读 `DR` |
 | 连续 | `CR2 |= CONT`（bit1）+ SWSTART；每次 EOC 读 DR |
 | 扫描 + DMA | `CR1.SCAN=1`、`SQR1.L=通道数-1`、`CR2.DMA=1`、DMA 外设地址 `&ADC1->DR`（16 位） |
 | 外部触发 | `CR2.EXTSEL` + `EXTTRIG`；TIM3_TRGO：EXTSEL=100 |
@@ -163,8 +163,8 @@ ADC 时钟 ≤ 14 MHz（F1）: ADCPRE=/6 @72 MHz → 12 MHz
 
 | 系列差异 | 要点 |
 |---------|------|
-| F4 | 校准是 `ADC1->CR2 |= CAL` + 等清（或 HAL_ADCEx_Calibration_Start）；ADC 时钟来自 **APB2 分频**，有 `CCR.ADCPRE`；多 ADC 同步模式 |
-| H7 | 16 位可选、过采样 `CFGR2`、`SQR1` 结构不同（`L[3:0]` 在 `SQR1[3:0]`）、D-Cache 一致性 |
+| F4 | **无硬件校准**（没有 `CAL`/`HAL_ADCEx_Calibration_Start`，用零点/增益软件补偿 + `VREFINT_CAL` 校正）；ADC 时钟来自 `ADC123_COMMON->CCR.ADCPRE`（/2/4/6/8，≤ 36 MHz）；多 ADC 同步用 `CCR.MULTI`，结果在 `CDR`（`[15:0]`=ADC1，`[31:16]`=ADC2） |
+| H7 | **原生 16 位**（`CFGR.RES`），过采样在 `CFGR2`；校准 `CR.ADCAL`；`SQR1.L[3:0]` 在低位；`CR.ADEN/ADVREGEN`、`LDORDY`；注入仍在（`ADC_JSQR`/`JDR1~4`、`CFGR.JQDIS`）；D-Cache 一致性 |
 
 ---
 
@@ -175,11 +175,14 @@ F103: DMA1 有 7 通道；每个通道有 4 个寄存器：CCR, CNDTR, CPAR, CMA
   CCR 位：EN(0), TCIE(1), HTIE(2), TEIE(3), DIR(4 1=内存→外设), CIRC(5), PINC(6), MINC(7),
           PSIZE(9:8), MSIZE(11:10), PL(13:12), MEM2MEM(14)
   标志：ISR.GIF/TCIF/HTIF/TEIF；清：IFCR 写 1
-  请求映射（F103 常见）：
-    CH1: ADC1, TIM2_CH3, TIM4_CH1, TIM1_CH3  CH2: SPI1_RX, USART3_TX, TIM1_CH1
-    CH3: SPI1_TX, USART3_RX, TIM3_UP         CH4: SPI2_RX, USART1_TX
-    CH5: SPI2_TX, USART1_RX, I2C2_RX         CH6: USART2_RX, I2C1_TX
-    CH7: USART2_TX, I2C1_RX
+  请求映射（F103 中容量，RM0008 表 78；ADC1/ADC2 共用 DMA1_CH1）：
+    CH1: ADC1, TIM2_CH3, TIM4_CH1
+    CH2: SPI1_RX, USART3_TX, TIM1_CH1, TIM2_UP
+    CH3: SPI1_TX, USART3_RX, TIM1_CH2, TIM3_CH3, TIM3_UP
+    CH4: SPI2/I2S2_RX, USART1_TX, I2C2_TX, TIM1_CH4, TIM1_TRIG, TIM1_COM, TIM4_CH2
+    CH5: SPI2/I2S2_TX, USART1_RX, I2C2_RX, TIM1_UP, TIM2_CH1, TIM4_CH3
+    CH6: USART2_RX, I2C1_TX, TIM1_CH3, TIM3_CH1, TIM3_TRIG
+    CH7: USART2_TX, I2C1_RX, TIM2_CH2, TIM2_CH4, TIM4_UP
 F4: DMA1/DMA2 各有 8 流 × 8 通道（CHSEL 选源），有 FIFO
 H7: DMAMUX 任意路由 + FIFO + D-Cache 维护（Clean/Invalidate）
 ```
@@ -197,7 +200,7 @@ F1 优先级：4 位（AIRCR.PRIGROUP 分抢占/子优先级，默认全抢占�
   中断向量表：startup 文件；偏移在 SCB->VTOR（bootloader 跳转需重设）
   优先级分组注意：AIRCR.PRIGROUP 只设一次（放在 main 开头）；库函数会覆盖
   中断里只置标志、搬数据、清标志；耗时处理放主循环
-  Cortex-M3: 12 个系统异常 + 外设中断（F103 共 60 个 IRQ 线，向量 16+60=76）
+  Cortex-M3: 12 个系统异常 + 外设中断（F103 中容量 IRQn 0~42 共 43 条 IRQ 线，向量表 16+43=59 项）
   F4/F7/H7: AIRCR.PRIGROUP 可 4 位抢占+0 位子；H7 有 16 级（4 位）+ 多数外设向量
 ```
 
@@ -223,7 +226,8 @@ Option Bytes F103: 0x1FFFF800: RDP, USER, Data0/1, WRP0~3（各带反码）
 
 ```
 IWDG: KR=0xCCCC 启动（写 0x5555 解锁 PR/RLR）；喂狗 KR=0xAAAA；RLR 最大 0xFFF
-  LSI≈40 kHz；超时 = (RLR+1)×(4×2^PR)/f_LSI  （PR=4 → /256；RLR=4095 → ~26 s @40k）
+  LSI≈40 kHz；超时 = (RLR+1)×(4×2^PR)/f_LSI
+  PR：0=/4 0.4 s，1=/8 0.8 s，2=/16 1.6 s，3=/32 3.2 s，4=/64 6.4 s，5=/128 13 s，6=/256 ~26 s（均按 RLR=4095 @40 kHz）
 WWDG: 窗口看门狗，喂狗必须落在 0x40 < CNT < T[6:0] 窗口内
 Stop: 关 HSE/PLL、关外设时钟；SRAM 保留；唤醒后从 WFI 后继续（需 nRST_STOP=1）
 Standby: 整个 1.8V 域掉电；唤醒=复位（除 RTC 备份域）；功耗 ~2 µA
@@ -239,7 +243,7 @@ F4+: PWR_CR1/CSR，有 Over-drive；H7 D3 域可单独保持（Backup SRAM）
 ```
 F103 CAN 挂 APB1=36 MHz；BTR: SJW[25:24] TS2[22:20] TS1[19:16] BRP[9:0]
 500 kbit/s @36 MHz：BRP=6（写 5），BS1=8 TQ（写 7），BS2=3 TQ（写 2），SJW=1（写 0）
-   BTR = 5 | (7<<16) | (2<<20) = 0x00070005  → 36e6/(6×(1+8+3)) = 500000 ✔
+   BTR = 5 | (7<<16) | (2<<20) = 0x00270005  → 36e6/(6×(1+8+3)) = 500000 ✔
   采样点 = (1+BS1)/(1+BS1+BS2) = 9/12 = 75%
 模式: INRQ=1 初始化；NART/ABOM；TXFP/RFLM；FMP 过滤；接受过滤器 14/28 组（F103）
 发送: TSR/TSR.TXOK 或用状态寄存器；接收: FIFO0/1 的 RF0R.FMP0

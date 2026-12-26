@@ -87,14 +87,27 @@ DIR     bit4   计数方向（0=向上, 1=向下）
 设置 `ARPE=1` 后，修改 ARR 不会立刻生效，要等**更新事件**才装载。这样避免在 PWM 运行中"改 ARR 改一半"造成毛刺。CubeMX/HAL 默认开。
 :::
 
-### 3.2 TIMx->DIER 中断使能
+### 3.2 TIMx->DIER 中断与 DMA 使能
 
 ```
-UIE   bit0   更新中断使能（溢出中断）
-CC1IE bit1   捕获/比较通道1 中断
-CC1IE bit9   CC1 捕获事件
-CCIE  ...   各通道使能
+UIE    bit0   更新中断使能（溢出中断）
+CC1IE  bit1   捕获/比较通道 1 中断
+CC2IE  bit2   捕获/比较通道 2 中断
+CC3IE  bit3   捕获/比较通道 3 中断
+CC4IE  bit4   捕获/比较通道 4 中断
+COMIE  bit5   换相/COM 事件中断（仅高级定时器 TIM1/TIM8）
+TIE    bit6   触发事件中断
+BIE    bit7   刹车中断（仅 TIM1/TIM8）
+UDE    bit8   更新 DMA 请求使能（DMA 请求源 = 更新事件）
+CC1DE  bit9   CC1 DMA 请求使能
+CC2DE  bit10  CC2 DMA 请求使能
+CC3DE  bit11  CC3 DMA 请求使能
+CC4DE  bit12  CC4 DMA 请求使能
+COMDE  bit13  COM DMA 请求使能（仅 TIM1/TIM8）
+TDE    bit14  触发 DMA 请求使能
 ```
+
+> 别把 `CC1DE`（bit9）当成"CC1 中断"——bit9 是 DMA 请求使能位，通道 2~4 的中断使能分别是 bit2~4 `CC2IE/CC3IE/CC4IE`。
 
 ### 3.3 TIMx->SR 状态
 

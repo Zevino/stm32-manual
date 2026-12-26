@@ -269,10 +269,10 @@ v2 的时序参数用 CubeMX 或 ST 的 `i2c_timing_calc` 工具生成，**不�
 | 项目 | F103 | F407 | F746 | H743 |
 |---|---|---|---|---|
 | ADC 数量/分辨率 | 2 × 12 bit | 3 × 12 bit | 3 × 12 bit | 3 × **16 bit** |
-| 采样率 | ~1 MSPS/个 | ~2.4 MSPS/个 | **2.4 MSPS** | 高速模式更高 |
-| 通道数 | 10 + 2 内部 | 16 + 内部 | 24 + 内部 | 20 + 内部 |
-| 多 ADC 模式 | 双模式（同步/注入） | **三重模式** | 三重 | 三重 |
-| DMA | 每 ADC 有 DMA 请求 | 同左 | 同左 | 经 DMAMUX |
+| 采样率 | ~1 MSPS/个 | ~2.4 MSPS/个 | **2.4 MSPS** | 高速模式更高（16 位下转换 8.5 周期） |
+| 通道数 | 16 外部 + 2 内部 | 16 外部 + 3 内部（依型号） | 16 外部 + 3 内部 | 最多 20 外部 + 4 内部（依型号） |
+| 多 ADC 模式 | 双模式（`CR1.DUALMOD[19:15]`） | 双/三重规则同步、交错（`ADC123_COMMON->CCR.MULTI[4:0]`） | 同 F4（`ADC_CCR.MULTI`） | 双/三重（`ADC12_COMMON->CCR.DUAL[4:0]` + `DAMDF` 数据格式 + `DELAY`；HAL 的 `ADC_MultiModeTypeDef` 多一个 `DualModeData` 字段） |
+| DMA | ADC1/ADC2 共用 **DMA1_Channel1** 一条请求 | 各自流（`ADC1`→DMA2_Stream0/CH0 等） | 同 F4 | 经 DMAMUX（`ADC_CFGR.DMNGT` 选单次/循环） |
 | DAC | **无** | 2 × 12 bit | 2 × 12 bit | 2 × 12 bit |
 
 ::: warning 移植第一坑：F103 没有 DAC
@@ -281,10 +281,11 @@ v2 的时序参数用 CubeMX 或 ST 的 `i2c_timing_calc` 工具生成，**不�
 
 移植要改什么：
 
-1. ADC 时钟：F103 的 ADCCLK 最高 14 MHz（APB2/6）；F4 的 ADCCLK 最高 36 MHz；H7 有独立 `ADCCLK` 分频——**换芯片后采样率和分频系数要重算**。
-2. 规则组/注入组寄存器名四代相近（`SQRx`/`JSQR`/`DR`），但 **F7/H7 增加了 `CFGR` 的 `RES` 位可选分辨率**（16 bit ADC 可降到 12/10/8 bit 省时间）。
-3. 双/三重模式的 `CCR.DUAL` 位值不同（F103 双模式 vs F4 三重模式位表不同），抄位表前查 datasheet。
-4. HAL：`HAL_ADC_Start_DMA()` 签名相同，转换完成回调 `CpltCallback` 逻辑不变。
+1. ADC 时钟：F103 的 ADCCLK 最高 14 MHz（`CFGR.ADCPRE`，APB2/6）；F4/F7 的 ADCCLK 最高 36 MHz（`ADC_CCR.ADCPRE`，PCLK2 分频）；H7 的 `adc_ker_ck` 由 `RCC_D3CCIPR.ADCSEL` 选源再经 `ADC_CCR.PRESC` 分频，上限 36 MHz（BOOST=1）/ 20 MHz（BOOST=0）——**换芯片后采样率和分频系数要重算**。
+2. 规则组/注入组寄存器名四代相近（`SQRx`/`JSQR`/`JDRx`/`DR`），但 **F4/F7 的 `CR1.RES`（bits25:24）和 H7 的 `CFGR.RES` 可选分辨率**（F407 12/10/8/6 bit；H743 原生 16 bit 可降到 14/12/10/8 bit 省时间）。
+3. 多 ADC 模式别混：**F103 在 `CR1.DUALMOD[19:15]`**（没有 `ADC_CCR`）；**F4/F7 在 `ADC_CCR.MULTI[4:0]`**、结果经 `ADC_CDR`；H7 在 `ADC_CCR.DUAL`（`ADC12_COMMON`/`ADC3_COMMON` 各一份），数据排布查 RM0433。抄位表前务必对对应系列的头文件/参考手册。
+4. **硬件校准只有 F103（`CR2.CAL`/`RSTCAL`）和 H7（`CR.ADCAL`）有**，F4/F7 没有校准位、也没有 `HAL_ADCEx_Calibration_Start`；F4/F7 用软件零点/增益补偿 + `VREFINT_CAL`，别照搬 F1 的校准代码。
+5. HAL：`HAL_ADC_Start_DMA()` 签名相同，转换完成回调 `CpltCallback` 逻辑不变（H7 的通道配置多了 `Offset`/`OffsetSign` 等字段，CubeMX 生成的按新系列重生成）。
 
 ---
 

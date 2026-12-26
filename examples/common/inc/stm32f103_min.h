@@ -320,7 +320,11 @@ typedef struct {
 #define ADC_CR2_ADON           (1UL << 0)
 #define ADC_CR2_CONT           (1UL << 1)
 #define ADC_CR2_CAL            (1UL << 2)
+#define ADC_CR2_RSTCAL         (1UL << 3)
 #define ADC_CR2_DMA            (1UL << 8)
+#define ADC_CR2_EXTSEL_0       (1UL << 17)
+#define ADC_CR2_EXTSEL_1       (1UL << 18)
+#define ADC_CR2_EXTSEL_2       (1UL << 19)
 #define ADC_CR2_EXTTRIG        (1UL << 20)
 #define ADC_CR2_SWSTART        (1UL << 22)
 

@@ -31,16 +31,22 @@ static void adc_init(void)
     /* SMPR2：通道 1 的采样时间 = 71.5 周期 → 100（[5:3]） */
     ADC1->SMPR2 = (0x5UL << 3);
 
-    /* 校准（F103）：复位校准 → 等完成 */
+    /* 校准（F103）：先复位校准寄存器，再执行校准，各自等硬件清零 */
+    ADC1->CR2 |= ADC_CR2_RSTCAL;
+    while ((ADC1->CR2 & ADC_CR2_RSTCAL) != 0) { }
     ADC1->CR2 |= ADC_CR2_CAL;
     while ((ADC1->CR2 & ADC_CR2_CAL) != 0) { }
+
+    /* 软件触发源：EXTSEL=111（SWSTART）+ EXTTRIG=1，否则 SWSTART 写了也不启动 */
+    ADC1->CR2 |= ADC_CR2_EXTSEL_2 | ADC_CR2_EXTSEL_1 | ADC_CR2_EXTSEL_0
+               | ADC_CR2_EXTTRIG;
 }
 
 static uint16_t adc_read_ch1(void)
 {
-    ADC1->SQR3 = 1UL;                  /* 规则组序列 1 = 通道 1 */
-    ADC1->CR2 |= ADC_CR2_SWSTART;      /* 软件启动单次转换 */
-    while ((ADC1->SR & (1UL << 1)) == 0) { }   /* EOC */
+    ADC1->SQR3 = 1UL;                  /* 规则组序列 1 = 通道 1（SQR1.L=0：1 次转换） */
+    ADC1->CR2 |= ADC_CR2_SWSTART;      /* 软件触发（EXTSEL=111、EXTTRIG 已在 init 里配好） */
+    while ((ADC1->SR & (1UL << 1)) == 0) { }   /* 等 EOC（bit1） */
     return (uint16_t)ADC1->DR;         /* 读 DR 自动清 EOC */
 }
 

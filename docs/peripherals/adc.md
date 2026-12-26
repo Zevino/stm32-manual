@@ -36,15 +36,23 @@ F103 有 **2 个 ADC**（ADC1/ADC2），12 位，可独立或双模式。
 
 | 特性 | F103 | F407 | H743 |
 |------|------|------|------|
-| ADC 数量 | 2 | 3 | 3 |
-| 分辨率 | 12 位 | 12 位 | 16 位（可配 8/10/12/14/16） |
-| 通道数 | 16（ADC1）+ 8 | 19 | 多 |
-| 转换时钟最大 | 14 MHz | 36 MHz | 可配 |
-| 温度传感器 | 有 | 有 | 有 |
+| ADC 数量 | 2（ADC1/ADC2） | 3（ADC1/2/3） | 3（ADC1/2/3，ADC1/2 同一公共块） |
+| 分辨率 | 12 位固定 | 12 位（可配 12/10/8/6） | 16 位原生（可配 16/14/12/10/8） |
+| 通道数 | 16 外部 + 2 内部（温度、VREFINT） | 16 外部 + 3 内部（温度、VREFINT、VBAT） | 16 外部 + 4 内部（各型号略有差异） |
+| 转换时钟最大 | 14 MHz | 36 MHz | 36 MHz（BOOST=1）/ 20 MHz（BOOST=0） |
+| 温度传感器 | 有（通道 16） | 有 | 有 |
 
 ## 三、采样时间与时钟约束
 
-ADC 转换时间 = **采样时间 + 12.5 个 ADC 时钟**。
+ADC 转换时间 = **采样时间 + 转换周期**（都以 ADC 时钟计）。转换周期随系列和分辨率不同：
+
+| 系列 | 12 位 | 10 位 | 8 位 | 6 位 | 16 位 | 14 位 |
+|------|------|------|------|------|------|------|
+| F103 | 12.5 | — | — | — | — | — |
+| F407/F7 | 12 | 10 | 8 | 6 | — | — |
+| H743 | 6.5 | 5.5 | 4.5 | — | 8.5 | 7.5 |
+
+（F103 手册写 12.5 个周期；F4 手册写整数 12/10/8/6 个周期，只是取整说法，差半个周期。）
 
 ```
 F103：ADC 时钟 ≤ 14 MHz（APB2=72MHz 需分频 ≥6，见 CFGR.ADCPRE）
@@ -62,26 +70,35 @@ F103：ADC 时钟 ≤ 14 MHz（APB2=72MHz 需分频 ≥6，见 CFGR.ADCPRE）
 
 ### 4.1 关键寄存器
 
-| 寄存器 | 作用 |
+F103 的 ADC 只有 `CR1/CR2`、`SMPR1/2`、`SQR1/2/3`、`JSQR`、`JDR1~4`、`DR` 这几组寄存器；**F103 没有 `ADC_CCR`**（那是 F4/H7 的公共寄存器），双 ADC 模式在 `CR1.DUALMOD[19:15]` 里配。
+
+| 寄存器（F103） | 作用 |
 |--------|------|
-| `CR1` | 扫描模式、分辨率、注入通道等 |
-| `CR2` | 使能 ADON、转换触发、DMA、校准 CAL |
-| `SQR1~3` | 规则序列（转换顺序和通道） |
-| `JSQR` | 注入序列 |
-| `DR` | 规则转换结果 |
-| `CCR` | 多 ADC 模式 |
+| `CR1` | 扫描模式 `SCAN`、双 ADC 模式 `DUALMOD[19:15]`、注入通道长度 `JL`、间断模式 |
+| `CR2` | 使能 `ADON`、连续 `CONT`、校准 `CAL/RSTCAL`、触发 `EXTSEL/EXTTRIG/SWSTART`、DMA 使能 |
+| `SMPR1/2` | 通道 10~17（SMPR1）/ 通道 0~9（SMPR2）的采样时间，每通道 3 位 |
+| `SQR1~3` | 规则序列（`L[23:20]` 序列长度、`SQ1~SQ16` 通道号） |
+| `JSQR` | 注入序列（最多 4 个，结果在 `JDR1~4`） |
+| `DR` | 规则转换结果（16 位，右对齐/左对齐由 `CR2.ALIGN` 选） |
 
 ### 4.2 关键位
 
 ```
-CR2.ADON   使能 ADC
-CR2.CONT   连续转换（1=连续）
-CR2.CAL    校准启动
-CR2.EXTSEL 外部触发选择
-CR2.DMA    DMA 使能
-CR2.SWSTART 软件触发转换
-SQR1.LEN   序列长度
+CR2.ADON     bit0   使能 ADC（首次写 1 上电唤醒，等 tSTAB 约 1 µs）
+CR2.CONT     bit1   连续转换（1=连续）
+CR2.CAL      bit2   启动校准（硬件完成后自动清 0）
+CR2.RSTCAL   bit3   复位校准寄存器（清零校准系数）
+CR2.DMA      bit8   DMA 使能
+CR2.ALIGN    bit11  数据对齐（0=右对齐，1=左对齐）
+CR2.EXTSEL   bit19:17 规则组外部触发源选择
+CR2.EXTTRIG  bit20  允许外部触发规则组
+CR2.SWSTART  bit22  软件触发规则组转换
+SQR1.L[3:0]  bit23:20 规则序列长度（L = 转换个数 − 1）
 ```
+
+::: warning SWSTART 不是"置 1 就转"
+F103 的 `SWSTART` 只在 `EXTSEL = 111`（软件触发源）且 `EXTTRIG = 1` 时才被接受。复位后 `EXTSEL = 000`（TIM1_CC1），此时只写 `SWSTART` 不会启动任何转换——这是手写寄存器版最常见的"程序卡在等 EOC"原因。HAL 的 `ADC_SOFTWARE_START` 宏值就是 `EXTSEL=111`（`ADC_CR2_EXTSEL` 三位全 1），`HAL_ADC_Start()` 内部再补 `EXTTRIG`。
+:::
 
 ---
 
@@ -106,21 +123,28 @@ void ADC1_Init(void)
     /* ADC 时钟分频：ADCPRE=2 → 分频6 → 72/6=12MHz（≤14MHz）*/
     RCC->CFGR |= (0x2U << 14);           /* ADCPRE = 2（DIV6）*/
 
-    /* 采样时间 28.5 周期（SMP1 位，通道1）*/
-    ADC1->SMPR2 |= (0x7U << 3);          /* SMP1=111 → 239.5 周期（保守）*/
+    /* 采样时间 239.5 周期（SMPR2 的 SMP1[5:3] = 111，通道1）*/
+    ADC1->SMPR2 |= (0x7U << 3);
     /* 规则序列长度=1，通道1 */
     ADC1->SQR1  &= ~(0xFU << 20);        /* LEN=0 → 1 次转换 */
     ADC1->SQR3  |= (0x1U << 0);          /* 第1个转换 = 通道1 */
 
     ADC1->CR2 |= ADC_CR2_ADON;           /* 使能 ADC */
-    /* 启动校准 */
+    for (volatile uint32_t i = 0; i < 1000U; i++) { }   /* 等 tSTAB */
+
+    /* 启动校准：RSTCAL 清校准寄存器 → CAL 执行校准 */
+    ADC1->CR2 |= ADC_CR2_RSTCAL;
+    while (ADC1->CR2 & ADC_CR2_RSTCAL) { }
     ADC1->CR2 |= ADC_CR2_CAL;
-    while (ADC1->CR2 & ADC_CR2_CAL) { }  /* 等校准完成 */
+    while (ADC1->CR2 & ADC_CR2_CAL) { }  /* 硬件校准完自动清 0 */
+
+    /* SWSTART 生效的前提：EXTSEL=111（软件触发源）+ EXTTRIG=1 */
+    ADC1->CR2 |= ADC_CR2_EXTSEL_2 | ADC_CR2_EXTSEL_1 | ADC_CR2_EXTSEL_0
+               | ADC_CR2_EXTTRIG;
 }
 
 uint16_t adc_read(void)
 {
-    ADC1->CR2 |= ADC_CR2_ADON;           /* 再次上电（或保持）*/
     ADC1->CR2 |= ADC_CR2_SWSTART;        /* 软件触发转换 */
     while (!(ADC1->SR & ADC_SR_EOC)) { } /* 等转换完成 */
     return (uint16_t)ADC1->DR;           /* 读结果 */
@@ -130,20 +154,32 @@ uint16_t adc_read(void)
 ```c [HAL 版 · F103]
 ADC_HandleTypeDef hadc1;
 
-hadc1.Instance = ADC1;
-hadc1.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV6;   /* 12MHz */
-hadc1.Init.Resolution = ADC_RESOLUTION_12B;
-hadc1.Init.ScanConvMode = ADC_SCAN_DISABLE;
-hadc1.Init.ContinuousConvMode = DISABLE;
-hadc1.Init.ExternalTrigConv = ADC_SOFTWARE_START;
+/* F103 的 ADC 预分频不在 hadc.Init 里，走 RCC 外设时钟配置 */
+RCC_PeriphCLKInitTypeDef PeriphClkInit = {0};
+PeriphClkInit.PeriphClockSelection = RCC_PERIPHCLK_ADC;
+PeriphClkInit.AdcClockSelection    = RCC_ADCPCLK2_DIV6;   /* 72/6 = 12MHz */
+HAL_RCCEx_PeriphCLKConfig(&PeriphClkInit);
+
+hadc1.Instance                   = ADC1;
+hadc1.Init.DataAlign             = ADC_DATAALIGN_RIGHT;
+hadc1.Init.ScanConvMode          = ADC_SCAN_DISABLE;
+hadc1.Init.ContinuousConvMode    = DISABLE;
+hadc1.Init.DiscontinuousConvMode = DISABLE;
+hadc1.Init.NbrOfDiscConversion   = 0;
+hadc1.Init.NbrOfConversion       = 1;
+hadc1.Init.ExternalTrigConv      = ADC_SOFTWARE_START;   /* 实为 EXTSEL=111 */
 HAL_ADC_Init(&hadc1);
 
-ADC_ChannelConfTypeDef s;
-s.Channel = ADC_CHANNEL_1;
+/* F103 上电后必须校准（HAL 内部先 RSTCAL 再 CAL） */
+HAL_ADCEx_Calibration_Start(&hadc1);
+
+ADC_ChannelConfTypeDef s = {0};
+s.Channel      = ADC_CHANNEL_1;
+s.Rank         = ADC_REGULAR_RANK_1;
 s.SamplingTime = ADC_SAMPLETIME_239CYCLES_5;
 HAL_ADC_ConfigChannel(&hadc1, &s);
 
-HAL_ADC_Start(&hadc1);
+HAL_ADC_Start(&hadc1);                 /* 内部补 EXTTRIG + SWSTART */
 HAL_ADC_PollForConversion(&hadc1, 100);
 uint16_t v = HAL_ADC_GetValue(&hadc1);
 ```
@@ -169,37 +205,55 @@ void ADC1_MultiDMA_Init(void)
 
     RCC->CFGR |= (0x2U << 14);      /* ADC 12MHz */
 
-    /* 3 通道：通道0/1/2 */
+    /* 3 通道：通道0/1/2。SQR1.L = 转换个数 − 1 */
     ADC1->SQR1 &= ~(0xFU << 20);
     ADC1->SQR1 |= (0x2U << 20);     /* LEN=2 → 3 次转换 */
-    ADC1->SQR3 = (0x0U) | (0x1U<<5) | (0x2U<<10);  /* 顺序 0,1,2 */
-    ADC1->SMPR2 = 0xFFFFFFFF;       /* 全 239.5 周期（可细分）*/
+    ADC1->SQR3 = (0x0U) | (0x1U<<5) | (0x2U<<10);  /* SQ1=CH0, SQ2=CH1, SQ3=CH2 */
+    ADC1->SMPR2 = 0xFFFFFFFF;       /* 全 239.5 周期（实际按需逐通道设）*/
+    ADC1->CR1 |= 1UL << 8;          /* SCAN=1 扫描模式，按序列依次转 */
 
-    /* DMA1_Channel1 搬运 ADC1->DR → adc_vals */
+    /* DMA1_Channel1 搬运 ADC1->DR → adc_vals（16 位，PSIZE=01/MSIZE=01） */
     DMA1_Channel1->CPAR  = (uint32_t)&ADC1->DR;
     DMA1_Channel1->CMAR  = (uint32_t)adc_vals;
     DMA1_Channel1->CNDTR = 3;
-    DMA1_Channel1->CCR   = DMA_CCR_MINC | DMA_CCR_CIRC | DMA_CCR_PSIZE_16 | DMA_CCR_MSIZE_16 | DMA_CCR_EN;
-    ADC1->CR2 |= ADC_CR2_DMA;       /* 使能 DMA */
+    DMA1_Channel1->CCR   = DMA_CCR_MINC | DMA_CCR_CIRC | (1UL << 8) | (1UL << 10);
 
     ADC1->CR2 |= ADC_CR2_ADON;
+    for (volatile uint32_t i = 0; i < 1000U; i++) { }
+    ADC1->CR2 |= ADC_CR2_RSTCAL;
+    while (ADC1->CR2 & ADC_CR2_RSTCAL) { }
     ADC1->CR2 |= ADC_CR2_CAL;
     while (ADC1->CR2 & ADC_CR2_CAL) { }
-    ADC1->CR2 |= ADC_CR2_CONT | ADC_CR2_SWSTART;  /* 连续+触发 */
+
+    ADC1->CR2 |= ADC_CR2_EXTSEL_2 | ADC_CR2_EXTSEL_1 | ADC_CR2_EXTSEL_0
+               | ADC_CR2_EXTTRIG;
+    ADC1->CR2 |= ADC_CR2_DMA;       /* 使能 DMA */
+    DMA1_Channel1->CCR |= DMA_CCR_EN;   /* 配完参数最后再开通道 */
+    ADC1->CR2 |= ADC_CR2_CONT | ADC_CR2_SWSTART;  /* 连续 + 软件触发 */
 }
 ```
 
 ```c [HAL 版 · F103]
 ADC_HandleTypeDef hadc1;
 
-hadc1.Init.ScanConvMode = ADC_SCAN_ENABLE;   /* 多通道扫描 */
+/* 时钟/DataAlign 等同单通道一节，scan 模式改这几项： */
+hadc1.Init.ScanConvMode       = ADC_SCAN_ENABLE;   /* 多通道扫描 */
 hadc1.Init.ContinuousConvMode = ENABLE;
-hadc1.Init.NbrOfConversion = 3;
+hadc1.Init.NbrOfConversion    = 3;
+hadc1.Init.ExternalTrigConv   = ADC_SOFTWARE_START;
 HAL_ADC_Init(&hadc1);
-/* 配置 3 个通道：0,1,2 */
-HAL_ADC_ConfigChannel(&hadc1, &(ADC_ChannelConfTypeDef){ADC_CHANNEL_0,0,ADC_SAMPLETIME_239CYCLES_5,0});
-HAL_ADC_ConfigChannel(&hadc1, &(ADC_ChannelConfTypeDef){ADC_CHANNEL_1,1,ADC_SAMPLETIME_239CYCLES_5,0});
-HAL_ADC_ConfigChannel(&hadc1, &(ADC_ChannelConfTypeDef){ADC_CHANNEL_2,2,ADC_SAMPLETIME_239CYCLES_5,0});
+HAL_ADCEx_Calibration_Start(&hadc1);
+
+/* F103 的 ChannelConf 只有 Channel/Rank/SamplingTime 三个有效字段 */
+ADC_ChannelConfTypeDef s = {0};
+s.Channel = ADC_CHANNEL_0; s.Rank = ADC_REGULAR_RANK_1; s.SamplingTime = ADC_SAMPLETIME_239CYCLES_5;
+HAL_ADC_ConfigChannel(&hadc1, &s);
+s.Channel = ADC_CHANNEL_1; s.Rank = ADC_REGULAR_RANK_2;
+HAL_ADC_ConfigChannel(&hadc1, &s);
+s.Channel = ADC_CHANNEL_2; s.Rank = ADC_REGULAR_RANK_3;
+HAL_ADC_ConfigChannel(&hadc1, &s);
+
+/* DMA 走 CubeMX 配好的 hadc1.DMA_Handle，HAL 会自动把它设成 CIRC 模式 */
 HAL_ADC_Start_DMA(&hadc1, (uint32_t*)adc_vals, 3);
 ```
 
@@ -214,23 +268,26 @@ HAL_ADC_Start_DMA(&hadc1, (uint32_t*)adc_vals, 3);
 F103 有内部温度传感器（接 ADC 通道 16），转换电压 → 温度：
 
 ```c
-/* 使能温度传感器（CR2.TSWTRE）*/
+/* 使能温度传感器（CR2.TSVREFE，bit23）*/
 ADC1->CR2 |= ADC_CR2_TSVREFE;
-/* 读通道16 得到 TSAD_val（约 mV 级）*/
-/* 实际温度：T = (V25 - TSAD_val) / Avg_Slope + 25
-   V25≈1430mV, Avg_Slope≈4.3mV/°C（见数据手册校准值）*/
+/* 读通道16 得到 TSAD_raw（0~4095），先折算回电压：V_sense = TSAD_raw * 3.3 / 4096 */
+/* 再用典型公式：T = (V25 - V_sense) / Avg_Slope + 25
+   F103 数据手册给的是典型值 V25 ≈ 1.43 V、Avg_Slope ≈ 4.3 mV/°C（每颗芯片有偏差），
+   F103 没有出厂写好的校准值，只能把它当粗测（±10 °C 量级）*/
 ```
+
+内部通道（温度、VREFINT）的采样时间要按数据手册的 `tS_temp` / `tS_vrefint` 设得够长：F103 数据手册给 `TS_vrefint` = 5.1~17.1 µs（`TS_temp` 同量级）、`tSTART` = 4~10 µs。按 12 MHz ADCCLK 算，17.1 µs 约 205 个周期，只有 239.5 周期这一档够用——所以 F103 读内部通道几乎都用 239.5 周期，或先把 ADCCLK 降下来再读。
 
 ### 6.2 VREFINT 测电源电压
 
-VREFINT（通道 17）输出约 1.2V 内部参考，可反推 VDD：
+VREFINT（通道 17）输出约 1.2 V 内部参考，可反推 VDD：
 
 ```c
-/* 读通道17 得到 VREFINT */
-float vdd = 3.3f * 4095.0f / (float)vrefint_raw;  /* 比例换算 */
+/* 读通道17 得到 vrefint_raw（0~4095） */
+float vdd = 1.20f * 4096.0f / (float)vrefint_raw;   /* F103：用典型值 1.20 V 反推 */
 ```
 
-> 温度传感器和 VREFINT 的**出厂校准值**存在 Flash 特定地址，HAL 有 `HAL_GetTSensorValue`/`HAL_GetVoltageValue` 等封装。
+> **F103 没有出厂的 VREFINT / 温度传感器校准值**（1.20 V 和 1.43 V 只是数据手册典型值，1.14~1.31 V 之间逐片不同）。F4/F7/H7 才在系统存储区出厂写入了 `VREFINT_CAL` 与 `TS_CAL1/TS_CAL2`（HAL/LL 宏 `__HAL_ADC_CALC_VREFANALOG_VOLTAGE` / `__HAL_ADC_CALC_TEMPERATURE` 用的就是它们）。要在 F103 上得到准确 VDD，需要先用万用表量一次实际 VDD 反推出本颗芯片的 VREFINT。
 
 ---
 
@@ -240,83 +297,134 @@ F4 的 ADC 比 F1 强不少，移植时这几处必须处理：
 
 | 项目 | F103 | F407 | H743 |
 |------|------|------|------|
-| 分辨率 | 12 位 | 12 位 | **可达 16 位** |
-| ADC 时钟上限 | 14 MHz | **72 MHz** | 80 MHz（随时钟域） |
-| 采样时间选项 | 1.5 / 7.5 / 13.5 / 28.5 / 41.5 / 55.5 / 71.5 / 239.5 | 3 / 15 / 28 / 56 / 84 / 112 / 144 / 480 | 1~1023（范围更大） |
-| 独立 ADC 数 | 1（双注入可用） | **3** | 3 |
-| 注入模式 | 有（JSQR） | 有（JSQR，已弱化） | **取消注入模式**，改用规则序列 + 外部触发 |
-| 硬件校准 | 无 | **有（ADC_CALIB）** | 有（多步线性校准） |
-| DMA 方式 | 通道（固定映射） | **流 + 通道** | AXI DMA + Master DMA，需考虑 Cache |
+| 分辨率 | 12 位固定 | 12 位（可配 12/10/8/6，`CR1.RES`） | **原生 16 位**（可配 16/14/12/10/8，`CFGR.RES`） |
+| ADC 时钟上限 | 14 MHz | **36 MHz**（`ADC_CCR.ADCPRE`） | 36 MHz（BOOST=1）/ 20 MHz（BOOST=0） |
+| 采样时间选项 | 1.5 / 7.5 / 13.5 / 28.5 / 41.5 / 55.5 / 71.5 / 239.5 周期 | 3 / 15 / 28 / 56 / 84 / 112 / 144 / 480 周期 | 1.5 / 2.5 / 8.5 / 16.5 / 32.5 / 64.5 / 387.5 / 810.5 周期 |
+| 独立 ADC 数 | 2（ADC1/2，可双模式） | **3**（ADC1/2/3，ADC123_COMMON） | 3（ADC1/2 + ADC3 各自独立公共块） |
+| 注入模式 | 有（`JSQR`、`JDR1~4`、`JOFR1~4`） | 有（`JSQR`、`JDR1~4`） | **有**（`JSQR`、`JDR1~4`，`CFGR.JQDIS` 可关闭注入队列） |
+| 硬件校准 | **有**（`CR2.RSTCAL` 清系数 + `CR2.CAL` 执行） | **无** | 有（`CR.ADCAL` 偏移校准，`ADCALLIN` 可加线性度校准） |
+| DMA 方式 | 通道（固定映射，ADC1/2 → DMA1_CH1） | **流 + 通道**（DMA2 流 0/1/2/3/4） | DMAMUX + 流，`CFGR.DMNGT` 选 DMA 模式，需考虑 Cache |
 
-### 7.1 F4 的硬件校准（不可省略）
+### 7.1 F4/F7 没有硬件 ADC 校准
 
-F4 的 ADC 出厂存在偏移，**上电后必须校准**，否则读数系统性偏差：
+和 F1 不同，**F407（以及 F7）的 ADC 没有 `CAL`/`RSTCAL` 校准位，F4 HAL 里也没有 `HAL_ADCEx_Calibration_Start`**。网上很多"F4 上电先调 `HAL_ADCEx_Calibration_Start`"的代码是从 F1 复制来的，在 F4 上根本编译不过（或调的是别的系列函数）。
 
-```c
-/* F407：每个 ADC 单独校准（ADC时钟已使能、ADC已上电、等待若干周期后执行）*/
-HAL_ADCEx_Calibration_Start(&hadc1);          /* 单端校准 */
-/* 寄存器版 */
-ADC1->CR   |= ADC_CR_ADEN;                    /* 使能 */
-while (!(ADC1->LSR & ADC_LSR_READY)) { }      /* 等待就绪 */
-ADC1->CR   |= ADC_CR_ADCAL;                   /* 启动校准 */
-while (ADC1->CR & ADC_CR_ADCAL) { }           /* 等校准完成 */
-```
+F4 的 `CR2` 复位值 `0x00000000`，上电后的偏移误差靠以下办法处理：
 
-::: warning 忘记校准的典型症状
-读数总是比实际高/低固定几十 LSB，换通道偏移还不一样。很多人以为是"信号源问题"，其实是没校准。F4 校准需要 ADC 时钟运行且耗时约 20~40 µs（12 位）。
+- **零点偏置**：在已知 0 V 输入时读一次，作为 `offset` 存起来，后续读数 `raw - offset`（注意正负饱和）；
+- **多点校准 / 线性拟合**：两点（0 V 和 VREF+）求斜率与截距，或采样电阻用实际阻值修正增益；
+- **VREFINT 在线校正**：F4 在系统存储区有出厂 `VREFINT_CAL`，用 `__HAL_ADC_CALC_VREFANALOG_VOLTAGE()` 宏（或读 `0x1FFF7A2A` 的 16 位值）反推真实 VREF+，消掉参考电压误差；
+- 纯硬件精度取决于 VDDA 噪声与 PCBLayout，软件补偿只能去系统误差、去不掉随机噪声。
+
+F1 才需要"上电后校准"：`HAL_ADCEx_Calibration_Start(&hadc1)` 内部先 `RSTCAL` 再 `CAL`（寄存器版见第五节）。H7 的流程是：`HAL_ADC_Init()` 先置 `CR.ADVREGEN` 开内部稳压器并等约 10 µs，然后在 **ADC 未使能（`ADEN=0`）时** 调 `HAL_ADCEx_Calibration_Start(&hadc1, ADC_CALIB_OFFSET, ADC_SINGLE_ENDED)`——它写 `CR.ADCAL` 并等该位被硬件清零，校准完 `HAL_ADC_Start()` 才置 `ADEN` 并等 `ISR.ADRDY`。三者的校准机制互不相同，移植时不要照搬。
+
+::: warning F4 读数偏差的典型原因
+读数总是偏固定几十个 LSB——在 F4 上先查：VDDA 是否偏、是否用 VREFINT 校正过增益、是否把输入源的内阻（分压电阻）算进去了；**不要**去找不存在的 CAL 位。在 F4 上确实可以用 `ADC_CR1.RES` 降分辨率换速度（12→10→8→6 位，转换时间 15→13→11→9 个 ADCCLK），但那不是校准。
 :::
 
-### 7.2 三 ADC 并行（同步模式）
+### 7.2 多 ADC 同步（双/三重规则同步模式）
 
-F4 可让 ADC1/2/3 **同时**转换同一时刻的三个信号，用于三相电流采样：
+F4 可让 ADC1/2/3 由同一触发**同时**转换三个信号，用于三相电流采样或电机 FOC。关键寄存器在公共块 `ADC123_COMMON->CCR`：
+
+```
+CCR.MULTI[4:0]  bit4:0   多 ADC 模式：00000 独立；00011 双规则同步；00111 双交错；10110 三重规则同步；10111 三重交错 …
+CCR.DELAY[3:0]  bit11:8  交错模式下的两采样相位延迟（5~20 个 ADCCLK）
+CCR.DMA[1:0]    bit15:14 多重模式 DMA 访问：00 关闭；01 模式1；10 模式2；11 模式3（只搬主 ADC 的 CDR）
+CCR.ADCPRE[1:0] bit17:16 ADC 预分频：00 /2，01 /4，10 /6，11 /8
+```
 
 ```c
-/* ADC1 触发，ADC2/3 跟随；三个结果分别进各自 DMA 缓冲区 */
-hadc1.Init.Mode = ADC_MODE_ADC;               /* 主 ADC */
-hadc1.Init.MultiChannelSampling = ADC_SCAN_ONCE_CPL_HIGH;  /* 与 ADC2 组合 */
-HAL_ADCEx_MultiModeConfigChannel(&hadc1, &mm);
-/* 读 ADC1->DR 时，DR[31:20]=ADC1，DR[19:8]=ADC2 */
+/* 寄存器版：ADC1/ADC2/ADC3 三重规则同步，结果放在 ADC123_COMMON->CDR */
+ADC123_COMMON->CCR &= ~(ADC_CCR_MULTI | ADC_CCR_DMA | ADC_CCR_DELAY);
+ADC123_COMMON->CCR |= (0x16UL << 0)          /* MULTI = 10110：三重规则同步 */
+                    | (0x01UL << 14)         /* DMA = 01：模式 1 */
+                    | (0x02UL << 16);        /* ADCPRE = /6（84 MHz / 6 = 14 MHz ≤ 36 MHz）*/
+ADC123_COMMON->CDR   /* [15:0] = 主 ADC（ADC1）结果，[31:16] = 从 ADC（ADC2）结果 */
 ```
+
+```c
+/* HAL 版（F4）：先各自 HAL_ADC_Init，再用 ADC_MultiModeTypeDef 配公共块 */
+ADC_MultiModeTypeDef mm = {0};
+mm.Mode             = ADC_TRIPLEMODE_REGSIMULT;   /* 双 ADC 同步用 ADC_DUALMODE_REGSIMULT */
+mm.DMAAccessMode    = ADC_DMAACCESSMODE_1;        /* 每个 ADC 一次请求搬一个半字 */
+mm.TwoSamplingDelay = ADC_TWOSAMPLINGDELAY_5CYCLES;  /* 仅交错模式有意义，同步模式填最小即可 */
+HAL_ADCEx_MultiModeConfigChannel(&hadc1, &mm);
+
+/* 只对主 ADC（ADC1）启动：DMA 源固定为 ADC123_COMMON->CDR */
+HAL_ADCEx_MultiModeStart_DMA(&hadc1, (uint32_t *)adc_multi_buf, 3);
+```
+
+::: tip CDR 的排列与 DMA 模式
+- `ADC_CDR` 的定义：`CDR[15:0]` = 主 ADC（`ADC1`）规则结果，`CDR[31:16]` = 从 ADC（`ADC2`）结果（头文件里 `ADC_CDR_RDATA_MST`/`ADC_CDR_RDATA_SLV` 是这两个字段的别名）；
+- 模式 1（`ADC_DMAACCESSMODE_1`）：每个 DMA 请求只搬一个半字（2 个或 3 个半字逐个搬）；
+- 模式 2（`ADC_DMAACCESSMODE_2`）：两个半字按对拼成一个字搬走，缓冲区要按 `uint32_t` 开（长度是转换次数的 2 倍）；
+- 模式 3（`ADC_DMAACCESSMODE_3`）：把两个字节按对打包成半字（只适合 8 位分辨率）；
+- 三重规则同步模式下三次转换结果在 `CDR` 里的先后顺序按 RM0090 的"DMA 模式 1/2/3 存储顺序"表核对一遍再用，别凭猜。
+:::
 
 ---
 
 ## 八、H743 的 16 位 ADC 与过采样
 
-H7 的 ADC 支持最高 16 位分辨率，但**不是简单地"16 位一次搞定"**，而是靠**硬件过采样**把 12 位物理精度提升到 16 位有效。
+H7 的 ADC 是**原生 16 位逐次逼近型**（`ADC_CFGR.RES` 选 16/14/12/10/8 位），不是"12 位 ADC 靠过采样凑出 16 位"。硬件过采样（`ADC_CFGR2`）在 H7 上仍然可用：它的作用是把**已经采到的 16 位结果**再累加平均、提升信噪比和有效位数（ENOB）。数据宽度上，N=1024 且不移位时累加结果最大到 26 位（2^16 × 2^10 = 2^26）；但有效位能提升多少取决于真实噪声，通常多出 2~4 位就要靠低噪声设计去撑。
 
 ### 8.1 过采样原理
 
-硬件连续采样 N 次并累加，然后自动移位输出，等效于把噪声平均、分辨率提升：
+硬件连续采样 N 次并累加，然后自动右移输出，等效于把噪声平均：
 
 ```
-过采样倍数 OS = 2^n   （n = 0..10）
-每次多 1 位分辨率，噪声约需降低 √2 倍以上才真正有效
-
-12 位 + OS=16（4 次移位）→ 16 位输出
+过采样倍数 N = 2^k（k = 1..10，即 2~1024 倍；由 CFGR2.OVSR 写入 N−1）
+每次 4 倍过采样 + 右移 2 位，理论上多 1 位有效分辨率（ENOB 提升）
+右移位数 OVSS（0..11）决定结果摆到哪几位：结果 = (N 次采样之和) >> OVSS
+  典型搭配：N=16（OVSR=15）→ 右移 4 位（OVSS=4）→ 噪声降低、输出仍是 16 位量程
+  N=256（OVSR=255）→ 右移 4 位（OVSS=4）→ 20 位结果，要放 uint32_t 里收
+  （OVSS 若取 0，累加值可达 24~26 位；右移太多则低位被截掉，白过采样）
 ```
 
 ::: tip 过采样不是免费精度
-物理 ADC 的 INL/DNL、噪声、参考电压误差不会因为过采样消失。过采样主要抑制**随机噪声**，能提升有效位数（ENOB）接近但不超过物理极限。想拿到真正 16 位精度，还要：低噪声基准、干净的模拟布局、低速信号源。
+物理 ADC 的 INL/DNL、噪声、参考电压误差不会因为过采样消失。过采样主要抑制**随机噪声**，能提升有效位数（ENOB）接近但不超过物理极限。想让过采样有效，必须保证被平均的 N 次采样之间输入信号基本不变、噪声互不相关；输入本身有高频成分时，过采样等于把变化平均掉了。想拿到真正 16 位精度，还要：低噪声基准、干净的模拟布局、低速信号源。
 :::
 
 ### 8.2 配置要点（H7 与 F1/F4 的最大结构差异）
 
 ```c
-/* H743：ADC 在 APB1（PERAM 时钟域），先确认 ADC 时钟源（RCC_CDCCIPR / RCC_D2CCIP2R）*/
-hadc1.Init.Resolution     = ADC_RESOLUTION_16B;
-hadc1.Init.OversamplingMode = ENABLE;
-hadc1.Init.Oversampling.Ratio        = ADC_OVERSAMPLING_RATIO_16;  /* 16 倍 */
-hadc1.Init.Oversampling.RightBitShift = ADC_RIGHTBITSHIFT_4;       /* 右移 4 位 */
-hadc1.Init.Oversampling.Timeout      = ADC_TIMEOUT_256_ADC_CLOCK;
-hadc1.Init.Oversampling.NumberOfConversion = ADC_OVERSAMPLING_CONV_NONE; /* 连续 */
-hadc1.Init.ContinuousConvMode = ENABLE;
-hadc1.Init.LowPowerAutoWait   = DISABLE;
+/* H743：ADC1/2 挂在 D2 域 AHB1（RCC_AHB1ENR.ADC12EN），ADC3 挂在 D3 域 AHB4（RCC_AHB4ENR.ADC3EN）
+   内核时钟源在 RCC_D3CCIPR.ADCSEL[17:16] 里选（PLL2P / PLL3R / HSE / APB4）*/
+RCC->AHB1ENR |= RCC_AHB1ENR_ADC12EN;
+RCC->D3CCIPR  &= ~RCC_D3CCIPR_ADCSEL;
+RCC->D3CCIPR  |= RCC_D3CCIPR_ADCSEL_1;       /* 例如选 PLL2P 作 ADC 内核时钟 */
+
+hadc1.Instance                    = ADC1;
+hadc1.Init.ClockPrescaler         = ADC_CLOCK_SYNC_PCLK_DIV4;  /* 或 ADC_CLOCK_ASYNC_DIVx */
+hadc1.Init.Resolution             = ADC_RESOLUTION_16B;
+hadc1.Init.ScanConvMode           = ADC_SCAN_DISABLE;
+hadc1.Init.ContinuousConvMode     = DISABLE;
+hadc1.Init.DiscontinuousConvMode  = DISABLE;
+hadc1.Init.NbrOfConversion        = 1;
+hadc1.Init.ExternalTrigConv       = ADC_SOFTWARE_START;
+hadc1.Init.ExternalTrigConvEdge   = ADC_EXTERNALTRIGCONVEDGE_NONE;
+hadc1.Init.ConversionDataManagement = ADC_CONVERSIONDATA_DR;   /* 结果进 DR；DMA 用 ..._DMA_CIRCULAR */
+hadc1.Init.Overrun                = ADC_OVR_DATA_OVERWRITTEN; /* 覆盖旧值（DMA 用 PRESERVED）*/
+hadc1.Init.LowPowerAutoWait       = DISABLE;
+hadc1.Init.OversamplingMode       = ENABLE;
+hadc1.Init.Oversampling.Ratio            = 16U;  /* 2~1024；HAL 内部写 CFGR2.OVSR = Ratio-1 */
+hadc1.Init.Oversampling.RightBitShift    = ADC_RIGHTBITSHIFT_4;   /* CFGR2.OVSS = 4 */
+hadc1.Init.Oversampling.TriggeredMode    = ADC_TRIGGEREDMODE_SINGLE_TRIGGER;
+hadc1.Init.Oversampling.OversamplingStopReset = ADC_REGOVERSAMPLING_CONTINUED_MODE;
+HAL_ADC_Init(&hadc1);
+
+/* 校准是 H7 必须做的一步：ADC 尚未使能时调用，内部置 CR.ADCAL 并等它自动清零 */
+HAL_ADCEx_Calibration_Start(&hadc1, ADC_CALIB_OFFSET, ADC_SINGLE_ENDED);
 ```
 
-寄存器版对应位置：`ADC_CTER`（过采样比率）、`ADC_CIER`/`ADC_CFGR1` 的 `OVRS`、`DEC`（输出格式）等位——**H7 的 ADC 寄存器布局与 F1/F4 完全不同**，务必按 RM0439 对照。
+> 上例的 `Oversampling.Ratio` 在 HAL 里就是数值 2~1024（`IS_ADC_OVERSAMPLING_RATIO` 检查 `1 <= Ratio <= 1024`），并没有 `ADC_OVERSAMPLING_RATIO_16` 这种宏；只有 H72/H73 的 ADC3 才有 `ADC3_OVERSAMPLING_RATIO_x` 具名宏，不要混用。
 
-::: warning 注入模式在 H7 消失了
-F1/F4 的"注入通道（JSQR）"在 H7 上**不存在**。原来用注入做"PWM 中心点精确采样"的做法，在 H7 上改为：**规则序列 + 外部触发（TIM TRGO）+ 单次转换**，或用 DFSDM。迁移时必须重设计采样触发方案（见 [代码迁移](/compare/migration)）。
+寄存器版对应位置：`ADC_CFGR2` 的 `ROVSE`（bit0，规则组过采样使能）、`JOVSE`（bit1，注入组）、`OVSS[3:0]`（bit8:5，右移位数）、`TROVS`（bit9，触发模式）、`ROVSM`（bit10，恢复模式）、`OVSR[9:0]`（bit25:16，比率 − 1）；结果仍从 `ADC_DR` 读。**H7 的 ADC 寄存器布局与 F1/F4 完全不同**（`CR`/`CFGR`/`CFGR2`/`SQR1` 低位存 L），务必按 RM0433 对照。
+
+::: warning H7 的“三处不同”比想象中多
+- 注入模式**仍然存在**（F1/F4 的 `JSQR`↔H7 的 `ADC_JSQR`，结果仍在 `JDR1~4`），只是多了 `CFGR.JQDIS` 可关闭注入队列；用注入做 PWM 中心点采样在 H7 上照样可以，且是电机控制推荐做法；
+- 转换数据管理换成了 `CFGR.DMNGT`：00 放 `DR`、01 DMA 单次、10 DMA 循环、11 仅 DFSO（DFSDM 旁路）；原来 F4 的 `CR2.DMA` 位不存在；
+- 使能与校准流程不同：`CR.ADVREGEN` 开内部稳压器（`ISR.LDORDY` 就绪，HAL 用约 10 µs 固定延时）→ `ADEN=0` 时置 `CR.ADCAL` 校准等硬件清零 → 置 `CR.ADEN` 等 `ISR.ADRDY`；没有 `ADON` 这个位名（叫 `CR.ADEN`）。
 :::
 
 ### 8.3 H7 的 ADC + DMA 与 Cache 一致性
@@ -338,8 +446,8 @@ SCB_InvalidateDCache_by_Addr((uint32_t*)adc_buf, sizeof(adc_buf));
 ## 九、提高采样精度的实用清单
 
 ```
-□ ADC 时钟不超过该系列上限（F103 14MHz / F407 72MHz）
-□ F4/H7 上电后执行硬件校准
+□ ADC 时钟不超过该系列上限（F103 14 MHz / F407 36 MHz / H743 36 MHz）
+□ 硬件校准：F103 上电后 RSTCAL+CAL；H743 是 ADCAL；F407/F7 没有校准位，用软件零点/增益补偿
 □ 采样时间按信号源阻抗选（阻抗高 → 采样时间长）
 □ VDDA 干净：单独滤波、远离数字回流路径
 □ 模拟地与数字地单点连接，ADC 地引脚就近打孔到地平面
@@ -353,9 +461,15 @@ SCB_InvalidateDCache_by_Addr((uint32_t*)adc_buf, sizeof(adc_buf));
 最后一项很实用：
 
 ```c
-/* 用出厂 VREFINT（典型 1.2V，见数据手册范围 1.14~1.31V）校准换算 */
-float vdd_actual = (VREFINT_CAL_mV * 4096.0f) / vrefint_raw;   /* 实测 VDD */
-float vin = raw * vdd_actual / 4096.0f;                        /* 用实测 VDD 换算 */
+/* F103 没有出厂的 VREFINT 校准值：用数据手册典型 1.20 V（1.14~1.31 V）先估，误差可达 ±8% */
+#define VREFINT_TYP_MV 1200.0f
+float vdd_est = (VREFINT_TYP_MV * 4096.0f) / (float)vrefint_raw;   /* 粗估值 */
+float vin     = raw * vdd_est / 4096.0f;
+
+/* 要准：万用表量一次实际 VDD，反解出这颗芯片的 VREFINT 实测值存起来复用
+   vrefint_meas_mV = vrefint_raw * VDD_measured / 4096.0f;
+   以后 vdd = vrefint_meas_mV * 4096.0f / vrefint_raw; 消除温漂外的偏差
+   F4/F7/H7 才可以直接用出厂 VREFINT_CAL（0x1FFF7A2A / 0x1FF1E860 等）+ __HAL_ADC_CALC_VREFANALOG_VOLTAGE */
 ```
 
 ::: tip 为什么这条能救精度

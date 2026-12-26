@@ -32,7 +32,7 @@ outline: deep
 | TCM | 无 | 无（有 64 KB CCM，性质不同） | **ITCM + DTCM**（H743：64 + 128 KB） |
 | MPU | 可选，**STM32F1 未配置**（`__MPU_PRESENT = 0`） | 有（F407 实现 8 个 region） | 有（F7/H7 实现） |
 | 中断优先级实现位数 | 4 位 | 4 位 | 内核支持 8 位，**ST 只实现 4 位** |
-| 中断向量数（外设） | F103 中容量约 43 个 | F407 约 90 个 | F746 约 98 个；H743 150 个（0~149） |
+| 外设中断线（IRQn 0 起） | F103 中容量 43 条（0~42） | F407 82 条（0~81，含 FPU_IRQn=81） | F746 98 条（0~97）；H743 150 条（0~149，CMSIS 枚举有 139 个具名项，中间有保留号） |
 | 算力 | 1.25 DMIPS/MHz | 1.25 DMIPS/MHz | 2.14 DMIPS/MHz |
 | 典型浮点性能 | 软浮点，`sin()` 慢数十倍 | 单精度 ≈ 32 FLOPS/MHz | 双精度也走硬件 |
 
@@ -333,7 +333,7 @@ CPU 读 rx_buf → 读到 Cache 中的旧数据 ❌
 | PLL 结构 | 整数 MUL | M/N/P + PLLI2S + PLLSAI | 同 F4 | **PLL1/2/3**，各带 R/Q/S 输出 |
 | SYSCLK | 72 MHz | 168 / 216 MHz | 216 MHz | 480 MHz |
 | 48 MHz USB 时钟 | SYSCLK ÷ 1.5（需 72 MHz） | PLLQ 输出 | PLLQ | HSI48 或 PLLQ |
-| ADC 时钟 | PCLK2 ÷ 2/4/6/8（≤14 MHz） | PLLSAI/2 或 PLL/4（≤36 MHz） | 同 F4 | 内核时钟分频（可 >50 MHz） |
+| ADC 时钟 | PCLK2 ÷ 2/4/6/8（≤14 MHz） | PCLK2 ÷ 2/4/6/8，`ADC_CCR.ADCPRE`（≤36 MHz） | PCLK2 ÷ 2/4/6/8（同 F4，`ADC_CCR.ADCPRE`） | `adc_ker_ck`（`RCC_D3CCIPR.ADCSEL` 选 PLL2P/PLL3R/HSE/APB4）再经 `ADC_CCR.PRESC`（/1~256）；≤36 MHz（BOOST=1）/ 20 MHz（BOOST=0） |
 | 外设时钟独立性 | 弱（APB 一刀切） | 中 | 中 | **强**（每个外设可选时钟源，`DCKCFGR` 系列寄存器） |
 
 ::: tip

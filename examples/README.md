@@ -9,7 +9,7 @@
 | `02-uart-echo` | USART1 115200 中断接收 + 环形缓冲 + 回显 | [串口 UART/USART](https://zevino.github.io/stm32-manual/peripherals/uart) |
 | `03-timer-pwm` | TIM3_CH1 1 kHz PWM，占空比自动扫描 | [定时器全解](https://zevino.github.io/stm32-manual/peripherals/timer) |
 | `04-exti-key` | PA0 下降沿 EXTI，中断置标志、主循环消抖 | [外部中断 EXTI](https://zevino.github.io/stm32-manual/peripherals/exit) |
-| `05-adc-pa1` | ADC1_IN1 单次转换 + 校准 + 71.5 周期采样 | [ADC 模数转换](https://zevino.github.io/stm32-manual/peripherals/adc) |
+| `05-adc-pa1` | ADC1_IN1 单次转换 + RSTCAL/CAL 校准 + SWSTART（EXTSEL=111+EXTTRIG）+ 71.5 周期采样 | [ADC 模数转换](https://zevino.github.io/stm32-manual/peripherals/adc) |
 | `06-i2c-scan` | 软件 I2C 扫描 0x08~0x77，含 9 时钟总线恢复 | [I2C 总线](https://zevino.github.io/stm32-manual/peripherals/i2c) |
 | `07-spi-w25q` | SPI1 读 W25Q32 JEDEC ID（验证 4 线接线） | [SPI 总线](https://zevino.github.io/stm32-manual/peripherals/spi) |
 | `08-i2c-oled` | 软件 I2C 驱动 SSD1306，显示 "STM32 OK" | [完整项目实战](https://zevino.github.io/stm32-manual/practice/full-project) |
@@ -64,13 +64,13 @@ make CC="clang --target=arm-none-eabi" OBJCOPY=llvm-objcopy SIZE=llvm-size
 | 02-uart-echo | 2180 | 4 | 1100 |
 | 03-timer-pwm | 732 | 4 | 1028 |
 | 04-exti-key | 890 | 4 | 1036 |
-| 05-adc-pa1 | 850 | 4 | 1036 |
+| 05-adc-pa1 | 890 | 4 | 1036 |
 | 06-i2c-scan | 1820 | 4 | 1028 |
 | 07-spi-w25q | 974 | 4 | 1036 |
 | 08-i2c-oled | 2811 | 4 | 2052 |
 | 09-watchdog | 734 | 4 | 1036 |
 | 10-rtc-tick | 946 | 4 | 1028 |
-| 11-dma-adc | 988 | 4 | 1236 |
+| 11-dma-adc | 1020 | 4 | 1236 |
 | 12-flash-param | 2394 | 4 | 1052 |
 
 （`bss` 里约 1 KB 是链接脚本预留的最小栈，不是变量占用。）

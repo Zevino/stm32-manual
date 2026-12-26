@@ -24,7 +24,7 @@ examples/
 ├── README.md
 ├── common/
 │   ├── stm32f103c8.ld          链接脚本：64 KB Flash / 20 KB RAM
-│   ├── startup_stm32f103xb.S   43 个向量 + Reset_Handler
+│   ├── startup_stm32f103xb.S   59 个向量项（16 系统异常 + 43 外设 IRQ）+ Reset_Handler
 │   ├── inc/stm32f103_min.h     最小寄存器定义（与 stm32f103xb.h 布局一致）
 │   ├── inc/minilib.h
 │   └── src/
@@ -103,13 +103,13 @@ make clean
 | 02-uart-echo | 2180 | 4 | 1100 |
 | 03-timer-pwm | 732 | 4 | 1028 |
 | 04-exti-key | 890 | 4 | 1036 |
-| 05-adc-pa1 | 850 | 4 | 1036 |
+| 05-adc-pa1 | 890 | 4 | 1036 |
 | 06-i2c-scan | 1820 | 4 | 1028 |
 | 07-spi-w25q | 974 | 4 | 1036 |
 | 08-i2c-oled | 2811 | 4 | 2052 |
 | 09-watchdog | 734 | 4 | 1036 |
 | 10-rtc-tick | 946 | 4 | 1028 |
-| 11-dma-adc | 988 | 4 | 1236 |
+| 11-dma-adc | 1020 | 4 | 1236 |
 | 12-flash-param | 2394 | 4 | 1052 |
 
 （`bss` 里约 1 KB 是链接脚本预留的最小栈，不是变量占用。HAL + CubeMX 的同类工程 text 通常在 8~15 KB，这就是"裸寄存器"和"HAL"的实际差别。）

@@ -261,12 +261,12 @@ F103 的 IRQn 范围是 0–42，F407 到 81，F746 到 97，H743 到 149。**�
 ::: code-group
 
 ```c [F103 · 7 通道固定映射]
-// DMA1 Channel6 = USART1_RX（硬件固定，不能改）
-DMA1_Channel6->CCR &= ~DMA_CCR_EN;
-DMA1_Channel6->CMAR = (uint32_t)rx_buf;
-DMA1_Channel6->CPAR = (uint32_t)&USART1->DR;
-DMA1_Channel6->CNDTR = sizeof(rx_buf);
-DMA1_Channel6->CCR = DMA_CCR_TCIE | DMA_CCR_MINC | DMA_CCR_CIRC | DMA_CCR_EN;
+// DMA1 Channel5 = USART1_RX（硬件固定，不能改）
+DMA1_Channel5->CCR &= ~DMA_CCR_EN;
+DMA1_Channel5->CMAR = (uint32_t)rx_buf;
+DMA1_Channel5->CPAR = (uint32_t)&USART1->DR;
+DMA1_Channel5->CNDTR = sizeof(rx_buf);
+DMA1_Channel5->CCR = DMA_CCR_TCIE | DMA_CCR_MINC | DMA_CCR_CIRC | DMA_CCR_EN;
 // 请求号隐含在"用哪个 Channel"里
 ```
 
@@ -306,7 +306,7 @@ DMA1_Stream6->CR   = DMA_SxCR_TCIE | DMA_SxCR_MINC
 | 优先级 | `CCR.PL` | `SxCR.PL` | 同 F4 |
 | 时钟 | `AHBENR.DMA1EN` | `AHB1ENR.DMA1/2EN` | `AHB1ENR.DMA1/2EN` + `DMAMUX1EN` |
 
-1. F1 的"Channel6 = USART1_RX"这条**固定映射**在 F4 上要查 datasheet 的 DMA 请求表，选支持该 `CHSEL` 的 Stream。
+1. F1 的"Channel5 = USART1_RX"这条**固定映射**在 F4 上要查 datasheet 的 DMA 请求表，选支持该 `CHSEL` 的 Stream。
 2. F4/F7 的 DMA 初始化多了 **FIFO 控制字**（`SxFCR`），不配 FIFO 也能用，但成批传输效率低。
 3. H7 要**额外开 DMAMUX 时钟**并配 `MUXID`，漏了就是 DMA 永不触发。
 4. HAL：`HAL_UART_Receive_DMA()` 签名不变，但底层 `DMA_Handle` 的 `Instance` 和 `Init.Direction/PeriphInc/MemInc` 要按新芯片的 Stream 重配——**建议直接用 CubeMX 重新生成 DMA 配置**。
@@ -599,11 +599,11 @@ HAL_UART_Transmit_DMA(&huart1, tx_buf, 1);
 | 定时器 PWM / 定时中断 | `TIMx->PSC/ARR/CCMRx/CCER`，`APB1×2` 时钟 72 MHz | 寄存器同名；按 APB1=42→84 MHz 重算 PSC/ARR | 寄存器同名；按 APB 频率重算；**新外设时钟在 `RCC->APBxENR` 里** | §1、[定时器](/peripherals/timer) |
 | 定时器触发 ADC（TRGO） | `TIM3->CR2.MMS=010`；ADC `EXTSEL=100` | 同上，`EXTSEL` 选择更多（TIM2/3/4/5/8 TRGO） | 同上 + 7 位 EXTSEL | [多外设联动](/practice/cross-peripheral) |
 | 编码器接口 | `SMCR.SMS=011` | 同 F1 | 同 F1 | [定时器](/peripherals/timer) |
-| ADC 读电压 | `ADC1->DR` 单次；`CR2.SWSTART`；`SR.EOC`；ADCCLK = 72/6 | 需 `ADC_Common->CCR` 配分频/模式；`CR2.CAL` 校准；`CR1.RES=00`（12 位）；**`SR` 改为 `SR` + `DR` 读法相同** | ADC12/ADC3 由 `ADC12_COMMON`/`ADC3_COMMON` 配置；16 位；`ISR.EOCAL`/`CR.ADCAL`；DMA 走 DMAMUX | [ADC](/peripherals/adc) |
-| ADC 多通道扫描 + DMA | `SQR1.L/SQR3` + `CR1.SCAN` + `CR2.DMA` + DMA1_CH1 | `SQR1.L[3:0]` 在 `SQR1[3:0]`、`CR2.DMA` + DMA2 流（`ADC1`→DMA2_Stream0/CH0） | `SQR1` 的 `L[3:0]` 在低位，DMA 经 DMAMUX；**Cache 维护** | [ADC](/peripherals/adc) |
+| ADC 读电压 | 先 `CR2.EXTSEL=111` + `EXTTRIG=1`，再 `CR2.SWSTART`；`SR.EOC`；ADCCLK = 72/6；`CR2.RSTCAL`+`CAL` 校准 | `ADC123_COMMON->CCR.ADCPRE` 配分频（/2/4/6/8，≤36 MHz）；**没有 `CAL`**，做软件零点/增益补偿 + `VREFINT_CAL`；`CR1.RES=00` 为 12 位；启动用 `CR2.SWSTART`（`EXTSEL` 也要先选 SWSTART） | `ADC12_COMMON`/`ADC3_COMMON` 配 `PRESC`；**原生 16 位**；`CR.ADCAL` 校准；`ADEN`/`ADVREGEN`、等 `ISR.LDORDY`；DMA 走 DMAMUX | [ADC](/peripherals/adc) |
+| ADC 多通道扫描 + DMA | `SQR1.L`（`[23:20]`）/`SQR3` + `CR1.SCAN` + `CR2.DMA` + DMA1_CH1 | `SQR1.L[3:0]`（低位）、`CR2.DMA` + DMA2 流（`ADC1`→DMA2_Stream0/CH0，`ADC2`→Stream2/CH1，`ADC3`→Stream0/CH2） | `SQR1` 的 `L[3:0]` 在低位，`CFGR.DMNGT` 选 DMA 模式，DMA 经 DMAMUX；**Cache 维护** | [ADC](/peripherals/adc) |
 | DMA 搬运 | `DMA1_Channelx->CCR/CNDTR/CPAR/CMAR`，固定通道表 | `DMA1_Streamx->CR/NDTR/PAR/M0AR/M1AR`，**`CR.CHSEL[27:25]` 选请求源** | 同 F4 的流寄存器 + **`DMAMUX1_CxCR` 配 `DMAREQ_ID`**；DMA 请求表查 H743 数据手册 | §5、[DMA](/core/dma) |
 | I²C 主机读写 | v1：`CR1/CR2/SR1/SR2/DR/CCR/TRISE` | v2：`TIMINGR`、`CR2.START/SADD/NBYTES`、`ISR`、`ICR`、`RXDR/TXDR` | 同 F4（v2） | §6、[I²C](/peripherals/i2c) |
-| SPI 收发（W25Q 等） | `CR1/CR2/SR/DR` | 同名（`CR2.FRXTH`、FIFO 使能） | **新 SPI 外设**：`CR1/CR2`、`CFG1/CFG2`、`SR`、`IFCR`、`TXDR/RXDR`；先 `SPI1->CR1 \|= SPE` 并配 `CFG2.MASTER`、`CFG1.MBR`/`DSIZE` | [SPI](/peripherals/spi) |
+| SPI 收发（W25Q 等） | `CR1/CR2/SR/DR` | 同名（`CR1.DFF` 选帧宽，无 FIFO） | **新 SPI 外设**：`CR1/CR2`、`CFG1/CFG2`、`SR`、`IFCR`、`TXDR/RXDR`；先 `SPI1->CR1 \|= SPE` 并配 `CFG2.MASTER`、`CFG1.MBR`/`DSIZE` | [SPI](/peripherals/spi) |
 | 软件片选 CS | 任意 GPIO + BSRR | 同 F1 | 同 F1 | [SPI](/peripherals/spi) |
 | 内部 Flash 擦写 | `FLASH->KEYR/CR/SR/AR`，1 KB 页 | 同名寄存器；扇区 16K/64K/128K；`FLASH->CR` 的 `SER/SNB` 位 | `FLASH->KEY1/KEY2`、`CR1/CR2`、`SR1`、`AR1/AR2`、`CCR`；128 KB 块；错误位 `OPERR/INCERR`（`SR1`/`CCR`） | [Flash](/guide/flash-option-bytes)、§7 |
 | 参数区大小/对齐 | 1 KB 对齐，页 = 1 KB | 看放哪个扇区（16K 起） | 128 KB 块对齐；**不能和代码同块** | §7 |
@@ -637,7 +637,7 @@ HAL_UART_Transmit_DMA(&huart1, tx_buf, 1);
 | EXTI | `AFIO` 换成 `SYSCFG`，时钟位也换了 | [EXTI](/peripherals/exit) |
 | 定时器 | APB 分频变了，PSC/ARR 要按新的定时器时钟重算 | [定时器](/peripherals/timer) |
 | 串口 | F7/H7 是 `ISR` + `RDR/TDR`，没有 `DR` | [UART](/peripherals/uart) |
-| ADC | F4 要配 `ADC_Common->CCR` 与校准；H7 是 16 位 + 公共寄存器 | [ADC](/peripherals/adc) |
+| ADC | F4 要配 `ADC123_COMMON->CCR`（分频/多模式），但**没有硬件校准**；H7 是原生 16 位 + 独立公共寄存器 + `ADCAL` | [ADC](/peripherals/adc) |
 | I²C | v2 的 START 在 `CR2`，ADDR 要写 `ICR.ADDRCF` | [I²C](/peripherals/i2c) |
 | SPI | H7 是全新 SPI IP（CFG1/CFG2/TXDR/RXDR/IFCR） | [SPI](/peripherals/spi) |
 | DMA | F4 流 + CHSEL；H7 还要 DMAMUX + Cache 维护 | [DMA](/core/dma) |
